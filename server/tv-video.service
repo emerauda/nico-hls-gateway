@@ -1,0 +1,55 @@
+[Unit]
+Description=Niconico videos for the player of VRChat (behind nginx)
+Requires=tv-video.socket
+After=network-online.target tv-video.socket
+Wants=network-online.target
+# it starts again however often it falls: with a limit its way in would be closed as well, until somebody comes by
+StartLimitIntervalSec=0
+
+[Service]
+# the name of the page, put in by tv-video-install.sh: Niconico is told that it is this one that asks
+Environment=TV_VIDEO_NAME=@NAME@
+# https://<name> that players and worlds are given, when that is another one than the name of the page; otherwise empty (put in as well)
+Environment=TV_VIDEO_MEDIA=@MEDIA@
+# the pieces of a few videos go only to the holder of Niconico's cookie, which is this server. on = it passes them on; off = such a video is refused
+Environment=TV_VIDEO_RELAY=off
+ExecStart=/usr/bin/node --max-old-space-size=96 /usr/local/lib/tv-video/tv-video.mjs
+# what the addresses are signed with (64 hex digits). What is in that folder is for root only (tv-video-install.sh)
+LoadCredential=secret:/etc/tv-video/secret
+# the two keys of Cloudflare's check on the page. When there is no such file "off" counts, which is no key
+LoadCredential=turnstile:/etc/tv-video/turnstile
+SetCredential=turnstile:off
+# in memory (/run), so not over a restart of the machine: which address of a world plays what, and how much was passed on today
+RuntimeDirectory=tv-video
+RuntimeDirectoryMode=0700
+RuntimeDirectoryPreserve=yes
+# on the disk (/var/lib/private/tv-video): how often something was played, asked for or refused, by the day. Numbers only, for a week
+StateDirectory=tv-video
+StateDirectoryMode=0700
+DynamicUser=yes
+Restart=always
+RestartSec=3
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+ProtectSystem=strict
+ProtectHome=yes
+ProtectProc=invisible
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictNamespaces=yes
+LockPersonality=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX AF_NETLINK
+# this one gives way when there is not enough for it and for what else the server does
+MemoryHigh=160M
+MemoryMax=200M
+OOMScoreAdjust=500
+CPUWeight=50
+CPUQuota=50%
+TasksMax=64
+LimitCORE=0
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,125 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<!-- All texts of the page are in this file, also those that appear while it works: they are at the end. Change them as you like.
+     page.js needs the elements that have an id. The Japanese page is ../index.html, the colours are in ../page.css. -->
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>Play Niconico videos in VRChat</title>
+<meta name="description" content="Turns the address of a Niconico video into one that the video players in VRChat (iwaSync3 and others) can play. Members-only and some other videos do not play. An unofficial page.">
+<link rel="icon" href="/icon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/page.css">
+<script src="/page.js" defer></script>
+</head>
+<body>
+
+<header>
+  <strong id="host"></strong>
+  <a href="/" lang="ja" hreflang="ja">日本語</a>
+</header>
+
+<main>
+  <h1>Play Niconico videos in VRChat</h1>
+  <p>Turns the address of a Niconico video into one that the video players in VRChat can play.</p>
+
+  <form id="form">
+    <label for="text">Address or ID of a Niconico video (such as sm9)</label>
+    <div class="line">
+      <input id="text" type="text" inputmode="url" placeholder="https://www.nicovideo.jp/watch/sm9" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false">
+      <button type="button" id="paste" hidden>Paste</button>
+      <button type="button" id="clear" hidden>Clear</button>
+      <button class="main">Convert</button>
+    </div>
+    <p id="msg" role="status"></p>
+    <div id="check"></div>
+    <button type="button" id="skip" hidden>Convert without the check</button>
+  </form>
+  <noscript><p>This page needs JavaScript. Please switch it on in the settings of your browser.</p></noscript>
+
+  <section id="made" hidden>
+    <h2 id="title" lang="ja"></h2>
+    <p id="about"></p>
+    <label for="address">Address for VRChat</label>
+    <div class="line">
+      <input id="address" type="text" readonly>
+      <button type="button" class="main" id="copy" aria-describedby="title until">Copy</button>
+    </div>
+    <p id="until"></p>
+  </section>
+
+  <p id="state">Checking the service…</p>
+
+  <h2>How to use it in VRChat</h2>
+  <ol>
+    <li>Switch on “Allow Untrusted URLs” in the settings of VRChat. Everybody who wants to watch needs this setting; without it the video does not appear.</li>
+    <li>In the video player of the world, choose the kind of playback: “Live” in iwaSync3, “AVPro” in other players (it may also be called “Live” or “Stream”).</li>
+    <li>Paste the new address into the address field of the player.</li>
+  </ol>
+  <p>In Public and Group Public instances nobody sees the video unless the creator of the world has allowed this server. If the world is yours, open its “Edit World Info” on the website of VRChat and add <b id="domain">the domain of the new address</b> to “Video Player Allowed Domains”.</p>
+  <p>VRChat on Quest and on phones has not been tested yet.</p>
+
+  <h2>Videos that do not play</h2>
+  <ul>
+    <li>Videos marked as sensitive</li>
+    <li>Videos for channel members or premium members only, and paid ones</li>
+    <li>Videos limited to certain countries</li>
+    <li>Videos with DRM</li>
+    <li>Videos longer than about 12 hours</li>
+    <li id="relay">Some channel videos (those that need a server to pass them on)</li>
+    <li>Live broadcasts, and the pages of lists and series</li>
+  </ul>
+  <p>The picture is as good as it is on Niconico without signing in (720p at most, for most videos). Comments are not shown.</p>
+  <p>Videos from YouTube and similar sites mostly play without being converted: just paste their address.</p>
+</main>
+
+<footer>
+  <p>An unofficial page, not affiliated with DWANGO Co., Ltd. (Niconico), VRChat Inc. or the author of iwaSync3.</p>
+  <p id="guard" hidden>To prevent mass conversions by programs, this page uses Cloudflare’s check (Turnstile). <a href="https://www.cloudflare.com/turnstile-privacy-policy/">How it handles data</a></p>
+</footer>
+
+<!-- What page.js says. {} stands for a time or a name. -->
+<template id="words">
+  <p data-word="asking">Looking it up…</p>
+  <p data-word="click">Complete the check below to continue.</p>
+  <p data-word="done">Converted</p>
+  <p data-word="silent">no sound</p>
+  <p data-word="until">Works until {}. Whoever has begun to watch by then can watch to the end.</p>
+  <p data-word="copied">Copied</p>
+  <p data-word="select">It could not be copied, so the address is selected. Copy it with Ctrl + C (⌘ + C on a Mac, press and hold on a phone).</p>
+
+  <!-- why there is no address -->
+  <p data-word="nothing">Paste the address of a Niconico video, or its ID (such as sm9).</p>
+  <p data-word="site">Only addresses of Niconico videos can be converted.</p>
+  <p data-word="page">Paste the address of the page of a video. Lists and series cannot be converted.</p>
+  <p data-word="live">Live broadcasts are not supported.</p>
+  <p data-word="direct">Videos from {} are not converted here. Try pasting their address into the player as it is.</p>
+  <p data-word="gone">This video has been deleted or cannot be found.</p>
+  <p data-word="wrong">There is no video with this ID.</p>
+  <p data-word="private">This video is not public at the moment.</p>
+  <p data-word="later">This video has not been released yet. Try again after its release.</p>
+  <p data-word="sensitive">Videos marked as sensitive need a sign-in to Niconico, so they cannot be played.</p>
+  <p data-word="member">This video is for members of a channel only, so it cannot be played.</p>
+  <p data-word="premium">This video is for premium members only, so it cannot be played.</p>
+  <p data-word="paid">This is a paid video, so it cannot be played.</p>
+  <p data-word="region">This video can be watched in certain countries only, so it cannot be played.</p>
+  <p data-word="relay">This video plays only when a server passes its picture and sound on, and this server does not do that.</p>
+  <p data-word="long">This video is too long to be played.</p>
+  <p data-word="none">This video has no picture that can be played here.</p>
+  <p data-word="refused">Niconico has refused. Check whether the video can be watched on Niconico’s own page.</p>
+  <p data-word="busy">There were too many requests, so converting is paused. Wait a while (ten minutes at most) and try again.</p>
+  <p data-word="check">At the moment only visitors who have passed Cloudflare’s check can convert. See whether an ad blocker stops it (challenges.cloudflare.com) and load this page again, or wait for ten minutes.</p>
+  <p data-word="down">Niconico does not answer. Wait a while and try again.</p>
+  <p data-word="changed">Niconico’s answer could not be read. If this happens with other videos as well, nothing can be converted until the program on this server is repaired.</p>
+  <p data-word="offline">The server cannot be reached. Try again in a while.</p>
+
+  <!-- how the server and Niconico are -->
+  <p data-word="state-ok">Working (checked at {})</p>
+  <p data-word="state-new">The converter is running; Niconico has not been checked yet</p>
+  <p data-word="state-busy">Requests to Niconico are paused for a while</p>
+  <p data-word="state-bad">Niconico does not answer properly (since {}); converting may fail</p>
+  <p data-word="state-down">The converter cannot be reached</p>
+</template>
+
+</body>
+</html>

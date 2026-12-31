@@ -1,0 +1,12 @@
+[Unit]
+Description=The way from nginx to tv-video. While that one starts again, whoever comes waits here
+
+[Socket]
+ListenStream=/run/tv-video.sock
+SocketUser=root
+SocketGroup=www-data
+SocketMode=0660
+RemoveOnStop=yes
+
+[Install]
+WantedBy=sockets.target

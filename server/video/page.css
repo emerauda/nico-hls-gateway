@@ -1,0 +1,95 @@
+/* One column, the fonts of the system, light or dark as the reader has it. */
+:root {
+  --back: #fafafa;     /* behind everything */
+  --box: #ffffff;      /* fields, buttons, the result */
+  --text: #212427;
+  --soft: #5b6168;     /* what is less important */
+  --rule: #dadde0;     /* thin lines */
+  --edge: #868d95;     /* around fields and buttons */
+  --main: #1f5fae;     /* links and the main buttons, */
+  --on-main: #ffffff;  /* and the words on those */
+  --good: #2a7a48;
+  --part: #a86200;
+  --bad: #b3261e;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --back: #17191b;
+    --box: #202326;
+    --text: #e3e5e8;
+    --soft: #a5abb2;
+    --rule: #34393e;
+    --edge: #757c85;
+    --main: #9ac1f3;
+    --on-main: #10161d;
+    --good: #6ccb92;
+    --part: #e2b25a;
+    --bad: #f0a198;
+  }
+}
+
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+body {
+  max-width: 46rem;
+  margin: 0 auto;
+  padding: 1rem;
+  background: var(--back);
+  color: var(--text);
+  font: 1rem/1.7 system-ui, sans-serif;
+  line-break: strict;
+  overflow-wrap: anywhere;
+}
+:lang(ja) { font-family: sans-serif; word-break: auto-phrase; }     /* system-ui has narrow kana on Windows; and no line ends within a word */
+h1, h2 { line-height: 1.4; text-wrap: balance; }
+p, li { text-wrap: pretty; }
+h1 { margin: 2rem 0 0.5rem; font-size: 1.5rem; }
+h2 { margin: 2.5rem 0 0.5rem; font-size: 1.15rem; }
+p { margin: 0.5rem 0; }
+ol, ul { margin: 0.5rem 0; padding-left: 1.6rem; }
+a { color: var(--main); }
+:focus-visible { outline: 2px solid var(--main); outline-offset: 2px; }
+input:focus-visible { outline-offset: -1px; }
+
+header { display: flex; justify-content: space-between; gap: 1rem; padding-bottom: 0.75rem; border-bottom: 1px solid var(--rule); }
+header a { flex: none; }
+footer { margin-top: 3rem; padding-top: 0.75rem; border-top: 1px solid var(--rule); color: var(--soft); font-size: 0.875rem; }
+
+/* a field with its buttons */
+label { display: block; margin: 0 0 0.25rem; }
+.line { display: flex; gap: 0.5rem; }
+input, button { min-height: 2.875rem; border: 1px solid var(--edge); border-radius: 0.4rem; background: var(--box); color: inherit; font: inherit; }
+input { flex: 1; min-width: 0; padding: 0 0.75rem; }
+input::placeholder { color: var(--soft); opacity: 1; }
+button { padding: 0 1rem; white-space: nowrap; cursor: pointer; }
+button:hover { border-color: var(--text); }
+.main { border-color: var(--main); background: var(--main); color: var(--on-main); }
+
+#form { margin: 1.5rem 0 0.5rem; }
+#msg { min-height: 1.7em; color: var(--text); }
+#msg[data-level=busy] { color: var(--soft); }
+#msg[data-level=bad] { color: var(--bad); }
+#check:not(.on) { height: 0; overflow: hidden; }
+#skip { margin-top: 0.75rem; }
+
+#made { margin: 1rem 0; padding: 1rem; border: 1px solid var(--rule); border-radius: 0.6rem; background: var(--box); }
+#title { margin: 0; font-size: 1.1rem; }
+#about { margin: 0 0 0.75rem; color: var(--soft); }
+#until { margin-bottom: 0; }
+
+#state { padding-left: 1.1em; text-indent: -1.1em; color: var(--soft); }
+#state::before { content: ""; display: inline-block; width: 0.6em; height: 0.6em; margin-right: 0.5em; border-radius: 50%; background: var(--edge); }
+#state[data-state=ok]::before { background: var(--good); }
+#state[data-state=busy]::before, #state[data-state=bad]::before { background: var(--part); }
+#state[data-state=down]::before { background: var(--bad); }
+
+@media (scripting: none) { #form, #state { display: none; } }
+@media (min-width: 36rem) {
+  #paste, #clear { min-width: 6.5rem; }     /* the same, as the one takes the place of the other */
+  #copy { min-width: 9.5rem; }              /* room for "copied" */
+}
+@media (max-width: 36rem) {
+  .line { flex-wrap: wrap; }
+  .line input { flex-basis: 100%; }
+  .line button { flex: 1; }
+}
