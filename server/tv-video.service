@@ -13,6 +13,8 @@ Environment=TV_VIDEO_NAME=@NAME@
 Environment=TV_VIDEO_MEDIA=@MEDIA@
 # the pieces of a few videos go only to the holder of Niconico's cookie, which is this server. on = it passes them on; off = such a video is refused
 Environment=TV_VIDEO_RELAY=off
+# on = the worlds of other people may ask here, too, at <name>/w/open/ : with looks and places of their own, and nothing is passed on for them
+Environment=TV_VIDEO_OPEN=off
 ExecStart=/usr/bin/node --max-old-space-size=96 /usr/local/lib/tv-video/tv-video.mjs
 # what the addresses are signed with (64 hex digits). What is in that folder is for root only (tv-video-install.sh)
 LoadCredential=secret:/etc/tv-video/secret

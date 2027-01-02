@@ -1,0 +1,18 @@
+{
+  "name": "com.emerauda.nico-hls-gateway",
+  "displayName": "Nico HLS Gateway (beta)",
+  "version": "0.1.0",
+  "unity": "2022.3",
+  "description": "ワールドの動画プレイヤーに貼られたニコニコ動画の URL を、VRChat で再生できる URL に変えます。iwaSync3、VizVid、YamaPlayer、KineL式(りら式)VideoPlayer につながります。試験版です。VRChat の中ではまだ試していません。 / Plays Niconico videos in the video player of your world: a pasted address is converted before the player gets it. For iwaSync3, VizVid, YamaPlayer and KineLVideoPlayer. Beta: not tried inside VRChat yet.",
+  "license": "MIT",
+  "author": {
+    "name": "Aoi Emerauda",
+    "url": "https://github.com/emerauda"
+  },
+  "vpmDependencies": {
+    "com.vrchat.worlds": "3.x.x >=3.10.3"
+  },
+  "documentationUrl": "https://github.com/emerauda/nico-hls-gateway/blob/main/docs/players.md",
+  "changelogUrl": "https://github.com/emerauda/nico-hls-gateway/blob/main/unity/com.emerauda.nico-hls-gateway/CHANGELOG.md",
+  "licensesUrl": "https://github.com/emerauda/nico-hls-gateway/blob/main/unity/com.emerauda.nico-hls-gateway/LICENSE.md"
+}

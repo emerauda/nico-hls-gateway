@@ -9,6 +9,7 @@ import { after, afterEach, before, beforeEach, test } from "node:test";
 import { setTimeout as sleep } from "node:timers/promises";
 import zlib from "node:zlib";
 import { spawnSync } from "node:child_process";
+import { inspect } from "node:util";
 import { address, Check, find, health, NOTICES, outside, readKeys, readSecret, Relay, round, serve, set, settings, sign, tally, use, Videos, who, World } from "./tv-video.mjs";
 
 const HOUR = 3600e3, usual = structuredClone(set);
@@ -24,7 +25,7 @@ const piece = (id, k, file, n) => Buffer.from(`${id} ${k} ${file} ${n} `.repeat(
 const list = (id, k, f, n = "s") => f.list?.(k) ?? (f.bound ? list(id, k, {}).replaceAll(f.bound === "late" ? /asset\.domand(?!.*init)/g : "asset.domand", "delivery.domand").replaceAll(/\?Policy=a_[^"\n]*/g, "?sh=x&session=" + n).replace("session=s", "session=" + n) : null) ?? ["#EXTM3U", "#EXT-X-VERSION:6", "#EXT-X-TARGETDURATION:6", "#EXT-X-MEDIA-SEQUENCE:1", "#EXT-X-PLAYLIST-TYPE:VOD",
   `#EXT-X-MAP:URI="https://asset.domand.nicovideo.jp/${id}/${k}/init?Policy=a_&Signature=b~"`,
   `#EXT-X-KEY:METHOD=AES-128,URI="https://delivery.domand.nicovideo.jp/${id}/${k}.key?session=s",IV=0x0123`,
-  "#EXTINF:6.0,", `https://asset.domand.nicovideo.jp/${id}/${k}/01?Policy=a_`, "#EXTINF:5.5,", `https://asset.domand.nicovideo.jp/${id}/${k}/02?Policy=a_`, "#EXT-X-ENDLIST"].join("\n");
+  "#EXTINF:6.0,", `https://asset.domand.nicovideo.jp/${id}/${k}/01?Policy=a_`, `#EXTINF:${((f.real ?? f.seconds ?? 320) - 6.5).toFixed(1)},`, `https://asset.domand.nicovideo.jp/${id}/${k}/02?Policy=a_`, "#EXT-X-ENDLIST"].join("\n");
 
 const site = http.createServer(async (q, s) => {
   const host = q.headers["x-host"], u = new URL("https://" + host + q.url), parts = [];
@@ -87,22 +88,22 @@ function cloudflare(q, s, file, body) {
 
 // ---- ours
 
-let server, videos, world, relay, base, log;
+let server, videos, world, others, relay, base, log;
 const get = async (file, headers = {}, how = {}) => {
   const r = await fetch(base + file, { ...how, headers: { "accept-encoding": "identity", ...headers } });
   const body = Buffer.from(await r.arrayBuffer());
   return { status: r.status, type: r.headers.get("content-type"), length: Number(r.headers.get("content-length")), cache: r.headers.get("cache-control"), body, text: body.toString() };
 };
 const make = async (text, token, from = {}) => JSON.parse((await get("/make", { "content-type": "application/json", ...from }, { method: "POST", body: JSON.stringify({ text, token }) })).text);
-/** Ten seconds that say why */
-const clip = (r, why) => {
+/** Ten seconds that say why, as often as it takes */
+const clip = (r, why, seconds = 10) => {
   assert.equal(r.status, 200);
   const one = `#EXTINF:10.0,\n/notice/${why}.ts\n`, [head, ...rest] = r.text.split("#EXT-X-PLAYLIST-TYPE:VOD\n");
   assert.ok(head.startsWith("#EXTM3U\n") && rest.length === 1);
-  assert.equal(rest[0], one + "#EXT-X-ENDLIST\n");
+  assert.equal(rest[0], Array(Math.ceil(seconds / 10)).fill(one).join("#EXT-X-DISCONTINUITY\n") + "#EXT-X-ENDLIST\n");
 };
 const start = async (check = new Check()) => {
-  videos = new Videos(); relay = new Relay(); world = new World(videos); server = serve(videos, world, relay, check);
+  videos = new Videos(); relay = new Relay(); world = new World(videos); others = new World(videos, "open"); server = serve(videos, world, relay, check, others);
   await new Promise(ok => server.listen(0, "127.0.0.1", ok));
   base = `http://127.0.0.1:${server.address().port}`;
 };
@@ -115,7 +116,7 @@ after(() => { site.closeAllConnections(); site.close(); });
 beforeEach(async t => { Object.assign(set, structuredClone(usual), { relay: true }); tally.clear(); health.clear(); films = {}; hits = {}; asked = []; checked = []; cloud = null; log = []; t.mock.method(console, "error", x => log.push(x)); await start(); });
 afterEach(() => {
   server.closeAllConnections(); server.close();
-  for (const x of asked) assert.equal(x.headers["user-agent"], set.name ? `tv-video/1.0 (+https://${set.name}/)` : "tv-video/1.0");         // in every test: the site can see who asks
+  for (const x of asked) assert.equal(x.headers["user-agent"], set.name ? `tv-video/1.1 (+https://${set.name}/)` : "tv-video/1.1");         // in every test: the site can see who asks
   for (const line of log) assert.doesNotMatch(line, /https?:|nicovideo|session|\/v\/|\/w\/|\b(?:sm|so|nm|nl|ss)\d|\d+\.\d+\.\d+\.\d+|film/i, "the log says too much");
 });
 
@@ -169,7 +170,7 @@ test("the site is told whose page it is that asks", async () => {
   await make("sm9");
   const dir = address("sm9").base, [, v] = names(await get(dir + "main.m3u8"));
   for (const x of names(await get(v))) await get(dir + x);
-  assert.deepEqual([new Set(asked.map(x => x.headers["user-agent"])), hits], [new Set(["tv-video/1.0 (+https://nico.example.com/)"]), { watch: 1, rights: 1, lists: 2, pieces: 3 }]);
+  assert.deepEqual([new Set(asked.map(x => x.headers["user-agent"])), hits], [new Set(["tv-video/1.1 (+https://nico.example.com/)"]), { watch: 1, rights: 1, lists: 2, pieces: 3 }]);
 });
 
 test("ten at once, one look", async () => {
@@ -307,15 +308,28 @@ test("one address of the net does not get all the looks of the page", async () =
   for (const n of [7, 8, 9]) { await upper(n, a); assert.equal(row(await lower(n, a), n)[2], "sm" + n); }
 });
 
+test("one address of the net does not fill the line of all the others", async () => {
+  for (let n = 1; n < 20; n++) film("sm" + n, { hangs: 120, sound: false });
+  const [a, b] = ["198.51.100.1", "198.51.100.2"].map(x => ({ "x-real-ip": x })), ask = async (n, ip) => (await make("sm" + n, undefined, ip)).why ?? "ok";
+  const his = [1, 2, 3, 4, 5, 6, 7].map(n => ask(n, a));
+  await sleep(60);
+  const t = Date.now(), other = await ask(8, b);
+  assert.deepEqual([(await Promise.all(his)).sort(), other], [["busy", "busy", "busy", "ok", "ok", "ok", "ok"], "ok"]);
+  assert.ok(Date.now() - t < 1500);
+  assert.deepEqual([videos.begun.page.length, videos.asking.size, await ask(9, a)], [5, 0, "ok"]);      // and when they are over, he may go on
+});
+
 test("whoever waits for his turn does not wait longer than he has time", async () => {
   film("sm1", { hangs: 600, sound: false }); film("sm2", { sound: false });
   const one = make("sm1");
   await sleep(100);                    // its list does not come yet, and only one is worked on at a time
   set.budget = 150;
   const t = Date.now(), two = await make("sm2");
-  assert.deepEqual([two.why, two.code, videos.nos.size], ["busy", "OURS", 0]);       // that says nothing about the video
+  assert.deepEqual([two.why, two.code, videos.nos.size], ["down", "SLOW", 1]);       // the site has been asked: so this is a failure, and nobody has asked for too much
   assert.ok(Date.now() - t < 350);
+  assert.deepEqual([videos.begun.page.length, hits.watch], [2, 2]);        // and both count
   set.budget = 5000;
+  videos.nos.clear();                  // (it is remembered for 5 s)
   const again = make("sm2");
   assert.deepEqual([(await one).ok, (await again).ok], [true, true]);      // and nobody's turn is lost
 });
@@ -796,8 +810,8 @@ test("a piece that does not come", async () => {
 // ---- a world
 
 const IP = { "x-real-ip": "203.0.113.5" }, IP2 = { "x-real-ip": "2001:db8::1" };
-const upper = (n, ip = IP) => get(`/w/${world.key()}/u${String(Math.floor(n / 1e4)).padStart(4, "0")}.png`, ip), lower = async (n, ip = IP) => (await get(`/w/${world.key()}/l${String(n % 1e4).padStart(4, "0")}.txt`, ip)).text.split("\n");
-const row = (lines, n) => lines.slice(1).find(x => x.split("|")[1] === String(n))?.split("|"), at = k => `/w/${world.key()}/p${String(k).padStart(3, "0")}.m3u8`;
+const upper = (n, ip = IP, w = world) => get(`/w/${w.key()}/u${String(Math.floor(n / 1e4)).padStart(4, "0")}.png`, ip), lower = async (n, ip = IP, w = world) => (await get(`/w/${w.key()}/l${String(n % 1e4).padStart(4, "0")}.txt`, ip)).text.split("\n");
+const row = (lines, n) => lines.slice(1).find(x => x.split("|")[1] === String(n))?.split("|"), at = (k, w = world) => `/w/${w.key()}/p${String(k).padStart(3, "0")}.m3u8`;
 
 test("a world: two halves, a place", async () => {
   film("so58123456", { title: "A|B <i>" });
@@ -976,9 +990,599 @@ test("a world: places are given back, and outlast a restart", async t => {
   for (const k of [0, 1, 2]) clip(await get(at(k)), "expired");
 });
 
+// ---- the worlds of others
+
+const IP3 = { "x-real-ip": "198.51.100.33" }, listed = (id, w = others) => `/w/${w.key()}/${id}.m3u8`;
+/** What a player that only looks up the address is led to, null when it is not led anywhere */
+const leads = r => /\n(?:https:\/\/[a-z.]+)?(\/v\/[^\n]+)main\.m3u8\n$/.exec(r.text)?.[1] ?? null;
+
+test("the worlds of others: places of their own, and addresses that say so", async () => {
+  film("sm10001"); film("sm20002", { no: [403, "FORBIDDEN", { reasonCode: "HARMFUL_VIDEO" }] });
+  assert.equal((await upper(10001, IP, others)).type, "image/png");
+  assert.equal((await lower(10001, IP))[0], "TVVIDEO|1|again");            // what was asked there is not known here
+  const l = await lower(10001, IP, others), [v, n, id, place, seconds, title] = row(l, 10001);
+  assert.deepEqual([l[0], v, n, id, seconds, title], ["TVVIDEO|1|ok", "v", "10001", "sm10001", "320", "The film sm10001"]);
+  clip(await get(at(place)), "expired");                                   // nor is this place
+  const { base: dir } = address("_sm10001"), list = await get(at(place, others), IP2);
+  assert.equal(leads(list), dir);
+  assert.match((await get(at(place, others), { ...IP2, "user-agent": "NSPlayer/12" })).text, /\/v\.m3u8/);
+  const main = names(await get(dir + "main.m3u8", IP2));
+  assert.deepEqual(main, [dir + "a.m3u8", dir + "v.m3u8"]);
+  assert.deepEqual([(await get(dir + "v.m3u8", IP2)).status, (await get(dir + "v.key", IP2)).text, (await get(dir.replace("_", "") + "main.m3u8")).status, (await get(address("sm10001").base.replace("/sm", "/_sm") + "main.m3u8")).status], [200, KEY.v.toString(), 403, 403]);
+  await upper(20002, IP, others);
+  assert.deepEqual(row(await lower(20002, IP, others), 20002), ["n", "20002", "sensitive"]);
+  for (const n of NOTICES) clip(await get(`/w/open/n-${n}.m3u8`), n);
+  assert.deepEqual([hits.watch, world.places.size, others.places.size], [2, 0, 1]);
+  assert.equal((await make("https://nico.example.com" + dir + "play.m3u8")).id, "sm10001");        // and such an address may be pasted again
+  assert.match((await get("/status")).text, /"worlds of others": "on, 1 places"/);
+});
+
+test("the worlds of others: only where that is switched on", async () => {
+  film("sm9");
+  const dir = address("_sm9").base, files = ["/w/open/u0000.png", "/w/open/l0009.txt", "/w/open/p000.m3u8", "/w/open/n-gone.m3u8", "/w/open/sm9.m3u8", dir + "play.m3u8", dir + "main.m3u8"], all = async () => { const r = []; for (const f of files) r.push((await get(f, IP)).status); return r; };
+  assert.deepEqual(await all(), [200, 200, 200, 200, 200, 200, 200]);
+  await (server.close(), server.closeAllConnections());
+  server = serve(videos, world, relay, new Check());                       // as it is without the word in the unit
+  await new Promise(ok => server.listen(0, "127.0.0.1", ok));
+  base = `http://127.0.0.1:${server.address().port}`;
+  assert.deepEqual(await all(), [403, 403, 403, 403, 403, 403, 403]);
+  assert.match((await get("/status")).text, /"worlds of others": "off"/);
+  assert.equal(leads(await get(listed("sm9", world))), address("sm9").base);                       // the one with a key goes on
+});
+
+test("one video by its number, for the list of a world", async () => {
+  film("sm9"); film("so10", { closed: true, payment: { isPpv: true } }); film("nm11", { raw: [500, "x"] });
+  for (const [w, mark] of [[others, "__"], [world, ""]]) {
+    const r = await get(listed("sm9", w), { ...IP, ...YT }), dir = address(mark + "sm9").base;
+    assert.deepEqual([r.status, r.type, r.cache, leads(r)], [200, "application/vnd.apple.mpegurl", "no-store, no-transform", dir]);
+    assert.deepEqual(names(await get(listed("sm9", w), { ...IP, ...NS })), [dir + "a.m3u8", dir + "v.m3u8"]);
+    clip(await get(listed("so10", w), { ...IP, ...YT }), "paid");           // why not is said at once, and nothing that is signed leads there
+    clip(await get(listed("nm11", w), { ...IP, ...NS }), "site", 60);     // nothing is wrong with the video: the list is not to run through all of them
+    clip(await get(listed("sm404", w), { ...IP, ...YT }), "gone");
+    for (const f of ["sm9.m3u", "9.m3u8", "lv9.m3u8", "SM9.m3u8", "sm.m3u8", "sm1234567890123.m3u8", "sm0009.m3u8", "_sm9.m3u8", "~sm9.m3u8", "sm9/main.m3u8"]) assert.equal((await get(`/w/${w.key()}/${f}`, IP)).status, 404, f);
+    assert.deepEqual([w.places.size, leads(await get(listed("sm9", w), { ...IP2, ...YT }))], [0, dir]);
+  }
+  assert.equal(hits.watch, 4);         // sm9 once, for both of them and for everybody
+  for (const text of ["https://play.example.com/w/open/sm9.m3u8", "https://play.example.com" + listed("sm9", world)]) assert.equal((await make(text)).id, "sm9");
+  await watch(address("__sm9").base, IP); await watch(address("sm9").base, IP2);
+  assert.deepEqual([tally.all.plays, tally.all.open], [2, 1]);
+});
+
+test("one video by its number: whoever asks for many gets the first few", async () => {
+  set.asks = [3, 60e3];
+  for (const n of [1, 2, 3, 4]) film("sm" + n);
+  for (const n of [1, 2, 3, 1, 2, 3]) assert.ok(leads(await get(listed("sm" + n), IP)));
+  clip(await get(listed("sm4"), IP), "busy", 60);                          // so long that the list of a world does not run through all its videos
+  assert.ok(leads(await get(listed("sm4"), IP2)));
+  clip(await get(listed("sm4"), IP), "busy", 60);                          // also when it is known by now
+  assert.ok(leads(await get(listed("sm3"), IP)));
+});
+
+test("one video by its number: whoever goes on with one of them has it counted from then on", async t => {
+  const t0 = Date.now(), ask = async n => leads(await get(listed("sm" + n), IP)) !== null;
+  t.mock.timers.enable({ apis: ["Date"], now: t0 });
+  set.asks = [3, 60e3];
+  for (const n of [1, 2, 3, 4, 5, 6]) film("sm" + n);
+  for (const n of [1, 2, 3]) assert.ok(await ask(n));
+  t.mock.timers.setTime(t0 + 55e3);
+  assert.ok(await ask(1));
+  t.mock.timers.setTime(t0 + 61e3);
+  for (const n of [4, 5]) assert.ok(await ask(n));
+  clip(await get(listed("sm6"), IP), "busy", 60);                          // never more than three different ones in a minute
+  assert.ok(await ask(1));
+});
+
+test("one video by its number: what is tried in the lists and the places are counted by themselves", async () => {
+  set.asks = [3, 60e3];
+  for (const n of [1, 2, 3, 4]) film("sm" + n);
+  for (const n of [1, 2, 3]) assert.ok(leads(await get(listed("sm" + n), IP)));
+  clip(await get(listed("sm4"), IP), "busy", 60);
+  await upper(4, IP, others);
+  const place = row(await lower(4, IP, others), 4)[3];
+  assert.equal(leads(await get(at(place, others), IP)), address("_sm4").base);                     // a world with a list of many videos, and somebody pastes one
+  for (const k of ["998", "999"]) clip(await get(at(k, others), IP), "expired");
+  clip(await get(at("997", others), IP), "expired");
+  assert.ok(leads(await get(listed("sm1"), IP)));
+  assert.deepEqual([others.tries.filter(t => t.list).length, others.tries.filter(t => !t.list).length], [3, 3]);
+});
+
+test("one video by its number: its address says that it stands in a list", async () => {
+  for (const n of [1, 2, 3]) film("sm" + n);
+  Object.assign(set, { many: [2, 60e3], again: 0 });                       // every viewing looks anew
+  const main = async (id, ip = IP) => get(address(id).base + "main.m3u8", { ...ip, ...NS });
+  await sleep(5);
+  assert.deepEqual([names(await main("__sm1")).length, names(await main("__sm2", IP2)).length], [2, 2]);
+  assert.deepEqual([videos.begun.list.length, videos.begun.open.length], [2, 0]);                  // a player fetches it later than the yt-dlp: that is for the list as well
+  clip(await main("__sm3"), "busy", 60);
+  assert.equal(names(await main("_sm3")).length, 2);                       // what is pasted has its own looks
+  clip(await main("__sm404"), "busy", 60);
+  films.sm1.raw = [500, "x"]; films.sm2 = undefined; videos.begun.list = []; videos.known.clear();
+  clip(await main("__sm1"), "site", 60);
+  clip(await main("_sm1"), "site");
+  clip(await main("__sm2"), "gone");   // that is about the video: the next one of the list may come
+  assert.equal((await make("https://play.example.com" + address("__sm3").base + "play.m3u8")).id, "sm3");
+});
+
+test("how long a video is: as long as what plays", async () => {
+  film("sm1", { seconds: 1440, real: 300 }); film("sm2", { seconds: 320, real: 320.9 }); film("sm3", { seconds: 0, real: 61.4 });
+  film("sm4", { seconds: 0, list: k => list("sm4", k, {}).replace(/#EXTINF:[\d.]+/g, "#EXTINF:0.2") });                    // the site has said 0, and 0 would mean that nobody knows
+  assert.deepEqual([(await make("sm1")).seconds, (await make("sm2")).seconds, (await make("sm3")).seconds, (await make("sm4")).seconds], [300, 320, 61, 1]);
+  await upper(1);
+  const [, , , place, seconds] = row(await lower(1), 1);
+  assert.equal(seconds, "300");
+  assert.equal(world.places.get(Number(place)).seconds, 300);
+});
+
+test("four at a time from one address of the net, whatever the way in", async () => {
+  for (let n = 1; n <= 7; n++) film("sm" + n, { wait: 500 });
+  const ask = async (n, ip) => { await upper(n, ip); return row(await lower(n, ip), n).slice(0, 3); }, list = (n, ip, w) => get(listed("sm" + n, w), ip);
+  const four = [list(1, IP, world), ask(2, IP), list(3, IP, others), make("sm4", undefined, IP)];
+  while (Object.values(videos.begun).flat().length < 4) await sleep(5);
+  const t = Date.now();
+  assert.deepEqual(await ask(5, IP), ["n", "5", "busy"]);
+  clip(await list(6, IP, world), "busy", 60); clip(await list(6, IP, others), "busy", 60);
+  assert.equal((await make("sm6", undefined, IP)).why, "busy");
+  assert.ok(Date.now() - t < 400, "that was said at once");
+  const more = ask(7, IP2);            // another one has his own four
+  const [a, b, c, d] = await Promise.all(four);
+  assert.deepEqual([!!leads(a), b, !!leads(c), d.ok, await more], [true, ["v", "2", "sm2"], true, true, ["v", "7", "sm7"]]);
+  assert.deepEqual([await ask(5, IP), videos.looking.size], [["v", "5", "sm5"], 0]);
+});
+
+test("four at a time: what one question of a world can mean is one of them", async () => {
+  const all = [10001, 20002, 30003];   // three people in one house, in the same moment: nine numbers, of which three are videos
+  for (const n of all) film("sm" + n, { wait: 300 });
+  for (const w of [world, others]) {
+    for (const n of all) await upper(n, IP, w);
+    const rows = await Promise.all(all.map(async n => row(await lower(n, IP, w), n).slice(0, 3)));
+    assert.deepEqual(rows, all.map(n => ["v", String(n), "sm" + n]), w.who);
+    videos.known.clear();
+    assert.equal(videos.asking.size, 0);
+  }
+});
+
+test("a world: the limit for one address of the net is that of its questions, not that of the page", async () => {
+  for (let n = 1; n <= 5; n++) film("sm" + n);
+  Object.assign(set, { many: [5, 60e3, 2], asks: [4, 60e3] });
+  const ask = async n => { await upper(n); return (await lower(n))[0]; };
+  assert.deepEqual([await ask(1), await ask(2), await ask(3), await ask(4), await ask(5)], [..."1234"].map(() => "TVVIDEO|1|ok").concat("TVVIDEO|1|busy"));
+  assert.equal(hits.watch, 4);
+});
+
+test("the worlds of others: looks of their own, a few for each address of the net", async () => {
+  for (let n = 1; n <= 12; n++) film("sm" + n);
+  Object.assign(set, { many: [4, 60e3, 2] });
+  const ask = async (n, ip, w = others) => { await upper(n, ip, w); const r = row(await lower(n, ip, w), n); return r[0] === "v" ? "v" : r[2]; };
+  assert.deepEqual([await ask(1, IP), await ask(2, IP), await ask(3, IP), await ask(1, IP), await ask(2, IP2)], ["v", "v", "busy", "v", "v"]);
+  clip(await get(address("_sm3").base + "main.m3u8", IP), "busy");         // nor by another way
+  assert.deepEqual([await ask(3, IP2), await ask(4, IP3), await ask(5, { "x-real-ip": "198.51.100.34" })], ["v", "v", "busy"]);                     // and not more than four for all of them
+  assert.deepEqual([(await make("sm5")).ok, await ask(6, IP, world), await ask(7, IP, world)], [true, "v", "v"]);                                // the page and the other world have theirs
+  const list = async (n, ip) => { const r = await get(listed("sm" + n), ip); if (leads(r)) return "v"; clip(r, "busy", 60); return "busy"; };
+  assert.deepEqual([await list(10, IP), await list(11, IP), await list(12, IP), await list(11, IP3), await list(3, IP3)], ["v", "v", "busy", "v", "v"]);         // and so does what stands in the lists: so there are some left for what is pasted
+  assert.deepEqual([await list(12, IP3), await list(4, IP), await list(8, IP2), await list(9, IP2)], ["v", "v", "v", "busy"]);          // what was pasted is there for the lists as well. And not more than four for all of them
+  assert.deepEqual(Object.values(videos.begun).map(b => b.length), [1, 0, 2, 4, 4, 0]);
+  Object.assign(set, { many: [1, 60e3] });
+  assert.equal(await ask(9, IP3), "busy");
+  assert.deepEqual([(await make("sm9")).why, await ask(9, IP, world), await ask(6, IP)], ["busy", "busy", "v"]);     // what somebody has looked for is there for all
+});
+
+test("the worlds of others: what their limits say is said to nobody else", async () => {
+  for (let n = 1; n <= 3; n++) film("sm" + n, { wait: 400 });
+  Object.assign(set, { many: [2, 60e3] });
+  const theirs = [1, 2, 3].map(n => get(listed("sm" + n), { "x-real-ip": "198.51.100." + n }));
+  while ((hits.watch ?? 0) < 2) await sleep(10);                           // the third one waits for its turn, and there will be no look left for it
+  assert.equal((await make("sm3")).ok, true);
+  const [a, b, c] = await Promise.all(theirs);
+  assert.ok(leads(a) && leads(b));
+  clip(c, "busy", 60);
+  assert.ok(leads(await get(listed("sm3"), IP)));                          // now it is here
+});
+
+test("the worlds of others: whoever has had his looks holds no turn, and his limit is his alone", async () => {
+  for (let n = 1; n <= 5; n++) film("sm" + n, { wait: 300 });
+  Object.assign(set, { many: [40, 60e3, 2] });
+  const [a, b] = [IP, IP2], ask = (n, ip) => get(listed("sm" + n), ip), t = Date.now();
+  const first = [ask(1, a), ask(2, a)];
+  while ((hits.watch ?? 0) < 2) await sleep(10);
+  const third = await ask(3, a);
+  clip(third, "busy", 60);
+  assert.ok(Date.now() - t < 290);     // that was said at once, not when a turn came
+  assert.equal(videos.looking.size, 2);
+  const his = [ask(4, a), ask(4, b)];  // both want the same at the same moment, and only the second one has looks left
+  clip(await his[0], "busy", 60);
+  assert.ok(leads(await his[1]));
+  for (const r of await Promise.all(first)) assert.ok(leads(r));
+  assert.deepEqual([videos.begun.list.filter(x => x.ip === who(a["x-real-ip"])).length, hits.watch], [2, 3]);
+});
+
+test("the worlds of others: they wait for two turns, and not longer than for one", async () => {
+  for (let n = 1; n <= 6; n++) film("sm" + n, { wait: 1000 });
+  Object.assign(set, { wait: 600 });
+  const page = [1, 2].map(n => make("sm" + n));                            // two of the three turns
+  while ((hits.watch ?? 0) < 2) await sleep(10);
+  const ask = n => get(listed("sm" + n), { "x-real-ip": "198.51.100." + n });
+  const all = [3, 4, 5].map(ask), t = Date.now();
+  clip(await all[1], "busy", 60); clip(await all[2], "busy", 60);          // the second one waits for the turn of all, the third one for that of the others
+  assert.ok(Date.now() - t < 590, String(Date.now() - t));
+  assert.deepEqual([videos.begun.list.length, videos.looking.has("_sm4"), videos.looking.has("_sm5")], [1, false, false]);       // neither has been asked about
+  await Promise.all([...page, ...all]);
+  while (videos.looking.size) await sleep(20);
+  assert.deepEqual([videos.turns.free, videos.strangers.free, videos.turns.line.length, videos.strangers.line.length], [3, 2, 0, 0]);
+});
+
+test("what somebody else has been told meanwhile", async () => {
+  // the page is told that it is there, the other look ends in nothing
+  film("sm1", { wait: 200 });
+  const slow = videos.get("sm1", true, "open", "198.51.100.1").catch(e => e);
+  await sleep(50);
+  films.sm1.wait = 0;
+  const v = await videos.get("sm1", true, "page");
+  films.sm1.raw = [500, "x"];          // what the slow one gets
+  assert.equal(await slow, v);
+  // the page is told that it is gone, the other one that the site is down: it is gone
+  film("sm2", { wait: 200 });
+  const late = videos.get("sm2", true, "open", "198.51.100.1").catch(e => e);
+  await sleep(50);
+  Object.assign(films.sm2, { wait: 0, no: [403, "FORBIDDEN", { reasonCode: "DELETED_VIDEO" }] });
+  await assert.rejects(videos.get("sm2", true, "page"), { why: "gone" });
+  Object.assign(films.sm2, { no: undefined, raw: [500, "x"] });
+  assert.equal((await late).why, "gone");
+  await assert.rejects(videos.get("sm2", true, "page"), { why: "gone" });  // and it stays so
+  // gone, and what was here before is not brought back
+  Object.assign(set, { again: 0 });
+  film("sm3");
+  await videos.get("sm3", true, "page");
+  await sleep(5);
+  films.sm3.wait = 200;
+  const third = videos.get("sm3", true, "open", "198.51.100.1").catch(e => e);
+  await sleep(50);
+  Object.assign(films.sm3, { wait: 0, no: [403, "FORBIDDEN", { reasonCode: "DELETED_VIDEO" }] });
+  await assert.rejects(videos.get("sm3", true, "page"), { why: "gone" });
+  Object.assign(films.sm3, { no: undefined, raw: [500, "x"] });
+  assert.equal((await third).why, "gone");
+  assert.equal(videos.known.has("sm3"), false);
+});
+
+test("what was there when somebody asked, and is closed by now, does not come back", async () => {
+  const closed = [403, "FORBIDDEN", { reasonCode: "HIDDEN_VIDEO" }];
+  for (const [n, name] of [[1, "sm1"], [2, "#2"]]) {                       // the other one asks for the same video, or only by its number
+    film("sm" + n, { hangs: 200 });    // the first answer is good, and then its lists take their time
+    const slow = videos.get("sm" + n, true, "open", "198.51.100.1").catch(e => e);
+    while (!asked.some(x => x.path === `/v1/watch/sm${n}/access-rights/hls`)) await sleep(5);
+    films["sm" + n].no = closed;
+    await assert.rejects(videos.get(name, true, "page"), { why: "private" });
+    assert.equal((await slow).why, "private", name);
+    assert.deepEqual([videos.known.size, videos.nos.get(name).no.why], [0, "private"]);
+    Object.assign(films["sm" + n], { no: undefined, hangs: 0 });
+    assert.equal((await videos.look("sm" + n, "page")).id, "sm" + n);      // whoever asks later gets it, should it be open again
+    videos.known.clear();
+  }
+});
+
+test("two looks in the same millisecond: the later one counts all the same", async t => {
+  const now = Date.now(), sm1 = "/v1/watch/sm1/access-rights/hls";
+  t.mock.method(Date, "now", () => now);
+  film("sm1", { hangs: 200 });
+  const slow = videos.get("sm1", true, "open", "198.51.100.1").catch(e => e);
+  while (!asked.some(x => x.path === sm1)) await sleep(5);
+  films.sm1.no = [403, "FORBIDDEN", { reasonCode: "HIDDEN_VIDEO" }];
+  await assert.rejects(videos.get("sm1", true, "page"), { why: "private" });
+  assert.equal((await slow).why, "private");
+  assert.deepEqual([videos.known.size, videos.nos.get("sm1").no.why], [0, "private"]);
+});
+
+test("a refusal that has taken its time does not undo what somebody has got since", async () => {
+  const closed = [403, "FORBIDDEN", { reasonCode: "HIDDEN_VIDEO" }];
+  for (const [n, name] of [[1, "sm1"], [2, "#2"]]) {                       // the other one asks for the same video, or only by its number
+    film("sm" + n, { wait: 200, no: closed });
+    const slow = videos.get("sm" + n, true, "page").catch(e => e);
+    await sleep(50);
+    Object.assign(films["sm" + n], { wait: 0, no: undefined });            // now it comes out
+    const v = await videos.get(name, true, "open", "198.51.100.1");
+    films["sm" + n].no = closed;       // (what the slow one is told)
+    assert.equal(await slow, v, name);
+    assert.deepEqual([videos.known.get("sm" + n), videos.nos.size, await videos.get("sm" + n, true, "page")], [v, 0, v]);
+    // and when it is closed again after that, it is gone
+    set.again = 0; await sleep(5);
+    await assert.rejects(videos.get("sm" + n, true, "page"), { why: "private" });
+    assert.equal(videos.known.size, 0);
+    set.again = usual.again; videos.nos.clear();
+  }
+});
+
+test("an older answer about a video with the same number, but of another kind", async () => {
+  const closed = [403, "FORBIDDEN", { reasonCode: "HIDDEN_VIDEO" }], gone = [403, "FORBIDDEN", { reasonCode: "DELETED_VIDEO" }];
+  film("so9", { wait: 200, no: closed });
+  const slow = videos.get("so9", true, "page").catch(e => e);
+  await sleep(50);
+  film("sm9");
+  const v = await videos.get("#9", true, "open", "198.51.100.1");
+  assert.equal((await slow).why, "private");                               // sm9 is not so9
+  assert.deepEqual([v.id, [...videos.known.keys()].sort(), videos.nos.get("so9").no.why, await videos.get("#9", true, "page")], ["sm9", ["#9", "sm9"], "private", v]);
+  // sm3 is not there, and then somebody is told by the number alone that so3 is closed
+  film("sm3", { wait: 200, no: [404, "NOT_FOUND"] }); film("so3", { no: closed });
+  const other = videos.get("sm3", true, "page").catch(e => e);
+  await sleep(50);
+  films.sm3.wait = 0;
+  await assert.rejects(videos.get("#3", true, "page"), { why: "private", id: "so3" });
+  assert.deepEqual([(await other).why, (await other).id], ["gone", "sm3"]);
+  // nobody has found anything with that number, and then somebody has found sm7
+  film("nl7", { wait: 200, no: [404, "NOT_FOUND"] });
+  const none = videos.get("#7", true, "page").catch(e => e);
+  await sleep(50);
+  film("sm7");
+  const w = await videos.get("sm7", true, "page");
+  assert.equal(await none, w);
+  assert.deepEqual([videos.known.get("#7"), videos.known.get("sm7"), videos.nos.has("#7")], [w, w, false]);
+  // refused by its number, and since then for another reason by its name
+  film("sm5", { wait: 200, no: closed });
+  const old = videos.get("#5", true, "page").catch(e => e);
+  await sleep(50);
+  Object.assign(films.sm5, { wait: 0, no: gone });
+  await assert.rejects(videos.get("sm5", true, "page"), { why: "gone" });
+  films.sm5.no = closed;
+  assert.equal((await old).why, "gone");
+  // so4 is found by the number, and sm4 has been refused since then
+  film("so4", { wait: 200 });
+  const so = videos.get("#4", true, "page");
+  await sleep(50);
+  film("sm4", { no: gone });
+  await assert.rejects(videos.get("sm4", true, "page"), { why: "gone" });
+  assert.deepEqual([(await so).id, videos.known.get("so4"), videos.nos.has("sm4")], ["so4", await so, true]);
+  // the other way round: so8 is found as well, and is not there any more, and both is nothing to sm8
+  film("sm8", { wait: 200 });
+  const eight = videos.get("#8", true, "page");
+  await sleep(50);
+  film("so8");
+  await videos.get("so8", true, "page");
+  assert.deepEqual([(await eight).id, videos.known.get("#8").id, videos.known.get("so8").id], ["sm8", "sm8", "so8"]);
+  // sm1 is refused, and so1 has been found meanwhile, or was here before: whoever has asked by the number is not given that one, and so1 stays
+  film("sm1", { wait: 200, no: closed });
+  const one = videos.get("#1", true, "page").catch(e => e);
+  await sleep(50);
+  film("so1");
+  const so1 = await videos.get("so1", true, "page");
+  assert.deepEqual([(await one).why, (await one).id, videos.known.get("so1"), videos.known.has("#1")], ["private", "sm1", so1, false]);
+  film("so10"); film("sm10", { no: closed });
+  const ten = await videos.get("so10", true, "page");
+  await assert.rejects(videos.get("#10", true, "page"), { why: "private", id: "sm10" });
+  assert.equal(await videos.get("so10", true, "page"), ten);
+  // so20 was here. Then nothing has that number any more, and whoever has asked for sm20 after that is told so first
+  film("so20");
+  await videos.get("so20", true, "page");
+  film("so20", { wait: 200, no: [404, "NOT_FOUND"] });
+  const last = videos.get("#20", true, "page").catch(e => e);
+  await sleep(50);
+  await assert.rejects(videos.get("sm20", true, "page"), { why: "gone" });
+  assert.deepEqual([(await last).why, videos.known.has("so20"), videos.known.has("#20")], ["gone", false, false]);
+  // and somebody who has begun before all of that and still gets so21: it is not there any more
+  film("so21", { wait: 300 });
+  const first = videos.get("so21", true, "page").catch(e => e);
+  await sleep(50);
+  film("so21", { wait: 100, no: [404, "NOT_FOUND"] });
+  const second = videos.get("#21", true, "page").catch(e => e);
+  await sleep(20);
+  await assert.rejects(videos.get("sm21", true, "page"), { why: "gone" });
+  assert.deepEqual([(await second).id, (await first).why, videos.known.has("so21"), videos.nos.get("#21").no.id], ["#21", "gone", false, "#21"]);
+  // the same question, asked later, has another answer
+  film("sm2", { wait: 200 });
+  const two = videos.get("#2", true, "page").catch(e => e);
+  await sleep(50);
+  film("sm2", { no: [404, "NOT_FOUND"] }); film("so2", { no: closed });
+  await assert.rejects(videos.get("#2", true, "open", "198.51.100.1"), { why: "private", id: "so2" });
+  assert.deepEqual([(await two).why, videos.known.has("#2"), videos.known.has("sm2")], ["private", false, false]);
+  await assert.rejects(videos.get("#2", true, "page"), { why: "private" });
+  // sm6 is found, and since then the number has led to so6, which is closed
+  film("sm6", { wait: 200 });
+  const sm = videos.get("sm6", true, "page");
+  await sleep(50);
+  film("sm6", { no: [404, "NOT_FOUND"] }); film("so6", { no: closed });
+  await assert.rejects(videos.get("#6", true, "page"), { why: "private", id: "so6" });
+  assert.deepEqual([(await sm).id, videos.nos.get("#6").no.id], ["sm6", "so6"]);
+});
+
+test("of several newer answers the newest counts", async () => {
+  film("sm5", { wait: 300 });
+  const slow = videos.get("sm5", true, "page").catch(e => e);
+  await sleep(50);
+  film("sm5", { no: [403, "FORBIDDEN", { reasonCode: "HIDDEN_VIDEO" }] });
+  await assert.rejects(videos.get("#5", true, "page"), { why: "private" });
+  films.sm5.no = [403, "FORBIDDEN", { reasonCode: "DELETED_VIDEO" }];
+  await assert.rejects(videos.get("sm5", true, "open", "198.51.100.1"), { why: "gone" });
+  assert.deepEqual([(await slow).why, videos.known.size], ["gone", 0]);
+});
+
+test("whoever has asked for much does not keep the others waiting", async () => {
+  for (let n = 1; n <= 20; n++) film("sm" + n, { wait: 150 });
+  for (const [who, first, turns] of [["page", 1, 3], ["open", 11, 2]]) {
+    const done = [], one = {}, ask = (n, ip, q) => videos.get("sm" + n, true, who, ip, q).then(v => done.push(v.id));
+    const all = Array.from({ length: 9 }, (_, i) => ask(first + i, "198.51.100.1", one));
+    await sleep(20);
+    await Promise.all([...all, ask(first + 9, "198.51.100.2")]);
+    assert.ok(done.indexOf("sm" + (first + 9)) < 2 * turns, `${who}: ${done}`);
+    assert.deepEqual([videos.turns.free, videos.turns.has.size, videos.strangers.free, videos.strangers.has.size], [3, 0, 2, 0]);
+  }
+});
+
+test("a video that was open before it was closed stays closed, also when the site has failed since", async () => {
+  film("sm1", { wait: 300 });
+  const slow = videos.get("#1", true, "page").catch(e => e);
+  await sleep(50);
+  Object.assign(films.sm1, { wait: 0, no: [403, "FORBIDDEN", { reasonCode: "DELETED_VIDEO" }] });
+  await assert.rejects(videos.get("sm1", true, "page"), { why: "gone" });
+  videos.nos.get("sm1").until = Date.now() - 1;                            // a minute later the page would ask again, and the site fails
+  Object.assign(films.sm1, { raw: [500, "x"], no: undefined });
+  await assert.rejects(videos.get("sm1", true, "page"), { why: "down" });
+  assert.deepEqual([videos.nos.get("sm1").no.why, videos.nos.get("sm1").firm.no.why], ["down", "gone"]);
+  films.sm1.raw = undefined;           // what the slow one is told
+  assert.equal((await slow).why, "gone");
+  assert.equal(videos.known.size, 0);
+});
+
+test("of two looks in the same millisecond the one that began later stays", () => {
+  const v = began => ({ id: "sm1", at: 5, began, until: Date.now() + 9e5 }), newer = v(3);
+  videos.keep("sm1", newer);
+  assert.equal(videos.keep("#1", v(1)), newer);
+  assert.deepEqual([...videos.known.values()], [newer, newer]);
+});
+
+test("of two refusals the one that was asked for later stays", async () => {
+  film("sm1", { wait: 200, no: [403, "FORBIDDEN", { reasonCode: "HIDDEN_VIDEO" }] });
+  const slow = videos.get("sm1", true, "open", "198.51.100.1").catch(e => e);
+  await sleep(50);
+  Object.assign(films.sm1, { wait: 0, no: [403, "FORBIDDEN", { reasonCode: "DELETED_VIDEO" }] });
+  await assert.rejects(videos.get("sm1", true, "page"), { why: "gone" });
+  films.sm1.no = [403, "FORBIDDEN", { reasonCode: "HIDDEN_VIDEO" }];
+  assert.equal((await slow).why, "gone");
+  assert.deepEqual([videos.nos.get("sm1").no.why, videos.nos.get("sm1").began], ["gone", 2]);
+});
+
+test("who has asked is forgotten when his time is over, also when nobody comes any more", async () => {
+  const all = () => [videos, world, others], text = () => inspect(all().map(({ begun, nos, halves, asks, tries, places, known }) => ({ begun, nos, halves, asks, tries, places, known })), { depth: 9, maxArrayLength: null });
+  film("sm1"); film("sm2", { no: [403, "FORBIDDEN", { reasonCode: "DELETED_VIDEO" }] });
+  for (const w of [world, others]) { await upper(1, IP, w); await lower(1, IP, w); await get(at(w.places.keys().next().value, w), IP); await get(listed("sm1", w), IP); await get(listed("sm2", w), IP); }
+  await make("sm2", undefined, IP); await make("sm1", undefined, IP);
+  assert.match(text(), /203\.0\.113\.5/);
+  for (const x of all()) x.tidy();      // as long as it is not over, nothing goes
+  assert.deepEqual([world.asks.length, world.tries.length, others.tries.length, world.halves.length, videos.nos.size > 0, videos.known.size > 0], [1, 3, 3, 1, true, true]);
+  for (const x of all()) x.tidy(Date.now() + 10.5 * 60e3);
+  assert.doesNotMatch(text(), /203\.0\.113\.5/);
+  assert.deepEqual([videos.nos.size, world.places.size, others.places.size, videos.known.size > 0], [1, 1, 1, true]);            // the places are for six hours, and a refusal holds for others a little longer
+  for (const x of all()) x.tidy(Date.now() + 30 * 3600e3);
+  assert.deepEqual([videos.nos.size, world.places.size, others.places.size, videos.known.size], [0, 0, 0, 0]);
+});
+
+test("a refusal by the number goes as well when the video can be had again", async () => {
+  film("sm9", { no: [403, "FORBIDDEN", { reasonCode: "HIDDEN_VIDEO" }] });
+  await assert.rejects(videos.get("#9", true, "world"), { why: "private" });
+  films.sm9.no = undefined;
+  await assert.rejects(videos.get("#9", true, "world"), { why: "private" });           // nobody has looked since
+  assert.equal((await videos.get("sm9", true)).id, "sm9");
+  assert.deepEqual([(await videos.get("#9", true, "world")).id, videos.nos.size], ["sm9", 0]);
+});
+
+test("whoever waits for his turn takes what somebody else has been told meanwhile", async () => {
+  for (const n of [1, 2]) film("sm" + n, { wait: 300 });
+  film("sm3"); film("sm4", { no: [403, "FORBIDDEN", { reasonCode: "DELETED_VIDEO" }] });
+  const first = [1, 2].map(n => get(listed("sm" + n), { "x-real-ip": "198.51.100." + n }));
+  while ((hits.watch ?? 0) < 2) await sleep(5);
+  const then = [3, 4].map(n => get(listed("sm" + n), { "x-real-ip": "198.51.100." + n }));
+  while (videos.strangers.line.length < 2) await sleep(5);
+  assert.deepEqual([(await make("sm3")).ok, (await make("sm4")).why, hits.watch], [true, "gone", 4]);
+  const [c, d] = await Promise.all(then);
+  assert.ok(leads(c));
+  clip(d, "gone");
+  await Promise.all(first);
+  assert.deepEqual([hits.watch, videos.begun.list.length, videos.looking.size], [4, 2, 0]);        // nobody was asked for that, so it does not count
+});
+
+test("a video under its two names: what is newer is not put back", async () => {
+  film("sm9");
+  const old = await videos.get("#9", true);
+  Object.assign(set, { again: 0 });
+  await sleep(5);
+  const now = await videos.get("sm9", true);
+  assert.ok(now !== old && now.at > old.at);
+  videos.quiet = Date.now() + 1000;    // the site is not asked, and what is here will do
+  assert.equal(await videos.get("#9", true), now);
+  assert.deepEqual([videos.known.get("sm9"), videos.known.get("#9")], [now, now]);
+});
+
+test("the worlds of others: they never have all the turns, so nobody else waits for them", async () => {
+  for (let n = 1; n <= 6; n++) film("sm" + n, { wait: 700 });
+  const all = [1, 2, 3, 4, 5].map(n => get(listed("sm" + n), { "x-real-ip": "198.51.100." + n }));
+  while ((hits.watch ?? 0) < 2) await sleep(10);
+  await sleep(100);
+  assert.equal(hits.watch, 2);
+  assert.equal((await make("sm6")).ok, true);
+  for (const r of await Promise.all(all)) assert.ok(leads(r));
+  const order = asked.filter(x => x.path.includes("/api/watch/")).map(x => x.path.split("/").at(-1));
+  assert.deepEqual([order.slice(0, 2).sort(), order[2], order.length], [["sm1", "sm2"], "sm6", 6]);
+});
+
+test("the worlds of others: nothing is passed on for them", async () => {
+  film("sm10001", { bound: true });
+  await upper(10001, IP, others);
+  assert.deepEqual(row(await lower(10001, IP, others), 10001), ["n", "10001", "relay"]);
+  clip(await get(listed("sm10001"), { ...IP, ...YT }), "none");
+  const dir = address("_sm10001").base;
+  clip(await get(dir + "main.m3u8", { ...IP, ...NS }), "none");
+  assert.equal((await make("sm10001")).ok, true);                          // on the page it is there, with the same look
+  const [, v] = names(await get(address("sm10001").base + "main.m3u8")), file = v.slice(v.lastIndexOf("/") + 1);
+  assert.equal(hits.watch, 1);
+  for (const f of [file, file.replace("m3u8", "key"), file.replace("m3u8", "1.cmfv"), "v.m3u8", "v.key"]) assert.ok([404, 410].includes((await get(dir + f, IP)).status), f);
+  assert.equal(relay.flow.bytes, 0);
+});
+
+test("the worlds of others: under the name for the players only, and not in the page of another site", async () => {
+  film("sm9");
+  const dir = address("_sm9").base, files = ["/w/open/u0000.png", "/w/open/sm9.m3u8", dir + "play.m3u8", dir + "v.m3u8"];
+  const ask = (file, headers) => new Promise((ok, no) => http.get(base + file, { headers: { ...IP, ...headers } }, r => r.resume().once("end", () => ok(r.statusCode))).once("error", no));       // fetch does not take these
+  const all = async how => { const r = new Set(); for (const f of files) r.add(await ask(f, how)); return [...r]; };
+  assert.deepEqual(await all({}), [200]);
+  assert.deepEqual(await all({ "sec-fetch-site": "cross-site", "sec-fetch-dest": "video", "sec-fetch-mode": "no-cors" }), [403]);
+  for (const how of [{ "sec-fetch-site": "cross-site", "sec-fetch-dest": "document" }, { "sec-fetch-site": "none" }, { "sec-fetch-mode": "navigate" }]) assert.deepEqual(await all(how), [200]);      // a link, an address that is typed in, a yt-dlp
+  set.media = "https://play.example.com";
+  assert.deepEqual([await all({ host: "play.example.com" }), await all({ host: "nico.example.com" })], [[200], [403]]);
+  for (const f of ["/w/" + world.key() + "/u0000.png", address("sm9").base + "play.m3u8"]) assert.equal(await ask(f, { host: "nico.example.com", "sec-fetch-site": "cross-site", "sec-fetch-dest": "video" }), 200, f);       // what was given to others before goes on
+  assert.equal(tally.all.old, 2);
+});
+
+test("the worlds of others: after the site has said \"too many\", and after it has refused one", async t => {
+  const t0 = Date.now(), ask = async (n, w = others) => { await upper(n, IP, w); const r = row(await lower(n, IP, w), n); return r[0] === "v" ? "v" : r[2]; };
+  film("sm1"); film("sm2"); film("sm3"); film("sm4", { no: [403, "FORBIDDEN", { reasonCode: "DELETED_VIDEO" }] }); film("sm5", { raw: [429, "{}"] });
+  assert.equal(await ask(4), "gone");
+  const n = hits.watch;
+  t.mock.timers.enable({ apis: ["Date"], now: t0 + 5 * 60e3 });
+  assert.deepEqual([await ask(4), hits.watch], ["gone", n]);               // it is not asked about again
+  clip(await get(listed("sm4"), IP), "gone");
+  assert.equal(await ask(4, world), "gone");
+  assert.ok(hits.watch > n);           // but for the other world it is, as for the page
+  assert.equal((await make("sm5")).why, "busy");
+  t.mock.timers.setTime(t0 + 5 * 60e3 + set.quiet + 1000);
+  assert.deepEqual([(await make("sm1")).ok, await ask(2, world), await ask(3), await ask(2)], [true, "v", "busy", "v"]);
+  t.mock.timers.setTime(t0 + 5 * 60e3 + set.quiet + set.calm + 1000);
+  assert.equal(await ask(3), "v");
+  films.sm4.no = undefined;
+  t.mock.timers.setTime(t0 + 30 * 60e3);
+  assert.equal(await ask(4), "v");
+});
+
+test("the worlds of others: when the site fails, that does not change what it has said before", async t => {
+  const t0 = Date.now(), gone = { raw: undefined, no: [403, "FORBIDDEN", { reasonCode: "DELETED_VIDEO" }] }, down = { raw: [500, "x"], no: undefined };
+  film("sm4", gone);
+  clip(await get(listed("sm4"), IP), "gone");
+  t.mock.timers.enable({ apis: ["Date"], now: t0 + set.sure + 1000 });
+  Object.assign(films.sm4, down);
+  assert.equal((await make("sm4")).why, "down");                           // for the page the minute is over: it asks again
+  clip(await get(listed("sm4"), IP), "gone");
+  t.mock.timers.setTime(t0 + set.sure + set.unsure + 2000);                // the same once more: it is still the first word that is kept
+  assert.equal((await make("sm4")).why, "down");
+  t.mock.timers.setTime(t0 + set.sure + set.calm - 1000);
+  clip(await get(listed("sm4"), IP), "gone");
+  assert.equal(hits.watch, 3);
+  Object.assign(films.sm4, gone);
+  t.mock.timers.setTime(t0 + set.sure + set.calm + 2000);                  // over for them as well
+  clip(await get(listed("sm4"), IP), "gone");
+  assert.equal(hits.watch, 4);
+});
+
+test("the worlds of others: their places outlast a restart as well", async () => {
+  film("sm9");
+  await upper(9, IP, others);
+  const place = row(await lower(9, IP, others), 9)[3], file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), "tv-video-")), "places.open");
+  others.save(file, relay);
+  await (server.close(), server.closeAllConnections(), start());
+  clip(await get(at(place, others)), "expired");
+  others.load(file, relay);
+  assert.equal(leads(await get(at(place, others))), address("_sm9").base);
+  clip(await get(at(place)), "expired");
+  fs.rmSync(path.dirname(file), { recursive: true });
+});
+
 // ---- what has been done
 
-const HERE = { "x-real-ip": "127.0.0.1" }, NONE = { plays: 0, world: 0, page: 0, no: 0, bad: 0, bytes: 0, old: 0 }, YT = { "user-agent": "Mozilla/5.0 (Windows NT 10.0) Chrome/130" }, NS = { "user-agent": "NSPlayer/12.00.26100.1 WMFSDK/12.00" };
+const HERE = { "x-real-ip": "127.0.0.1" }, NONE = { plays: 0, world: 0, page: 0, no: 0, bad: 0, bytes: 0, old: 0, open: 0 }, YT = { "user-agent": "Mozilla/5.0 (Windows NT 10.0) Chrome/130" }, NS = { "user-agent": "NSPlayer/12.00.26100.1 WMFSDK/12.00" };
 const told = async () => { const r = await get("/status"); return { ...JSON.parse(r.text).tally, text: r.text }; };
 /** One viewing as VRChat has it: its yt-dlp, twice, and then the player of Windows */
 const watch = async (dir, ip, v = "v.m3u8") => { for (const [f, who] of [["play.m3u8", YT], ["play.m3u8", YT], ["main.m3u8", YT], ["main.m3u8", NS], [v, NS], ["a.m3u8", NS], ["v.key", NS], ["a.key", NS]]) await get(dir + f, { ...who, ...ip }); };
@@ -1004,7 +1608,7 @@ test("what has been done is counted by the day, and nothing more is kept", async
   await upper(11);
   assert.equal(row(await lower(11), 11)[2], "down");
   assert.equal((await lower(12, IP2))[0], "TVVIDEO|1|again");              // half a question is none
-  const day = { plays: 2, world: 1, page: 1, no: 2, bad: 2, bytes: 0, old: 0 };
+  const day = { ...NONE, plays: 2, world: 1, page: 1, no: 2, bad: 2 };
   assert.deepEqual((await told()).days, { "2026-12-31": day });
   // this server itself, when it is looked after
   await get("/make", { "content-type": "application/json", ...HERE }, { method: "POST", body: '{"text":"sm9"}' }); await get("/make", { "content-type": "application/json", ...HERE }, { method: "POST", body: '{"text":"sm10"}' });
@@ -1151,25 +1755,25 @@ test("what still comes under the name of the page is counted, until nothing does
 });
 
 test("what the unit says", () => {
-  const is = () => [set.name, set.media, set.relay];
-  assert.deepEqual([settings({}), ...is()], ["", "", "", false]);          // nothing is passed on when nobody has said so
+  const is = () => [set.name, set.media, set.relay, set.others];
+  assert.deepEqual([settings({}), ...is()], ["", "", "", false, false]);   // nothing is passed on, and nobody else's world may ask, when that is not said
   const unit = fs.readFileSync(path.join(import.meta.dirname, "tv-video.service"), "utf8").replaceAll("\r", "").replace("@NAME@", "nico.example.com").replace("@MEDIA@", "https://play.example.com");
   const env = Object.fromEntries([...unit.matchAll(/^Environment=(\w+)=(.*)$/gm)].map(m => m.slice(1)));
-  assert.deepEqual(env, { TV_VIDEO_NAME: "nico.example.com", TV_VIDEO_MEDIA: "https://play.example.com", TV_VIDEO_RELAY: "off" });
-  for (const TV_VIDEO_RELAY of ["on", "off", ""]) assert.deepEqual([settings({ ...env, TV_VIDEO_RELAY }), ...is()], ["", "nico.example.com", "https://play.example.com", TV_VIDEO_RELAY === "on"]);
-  assert.deepEqual([settings({ TV_VIDEO_NAME: "", TV_VIDEO_MEDIA: "", TV_VIDEO_RELAY: "off" }), ...is()], ["", "", "", false]);
+  assert.deepEqual(env, { TV_VIDEO_NAME: "nico.example.com", TV_VIDEO_MEDIA: "https://play.example.com", TV_VIDEO_RELAY: "off", TV_VIDEO_OPEN: "off" });
+  for (const a of ["on", "off", ""]) for (const b of ["on", "off", ""]) assert.deepEqual([settings({ ...env, TV_VIDEO_RELAY: a, TV_VIDEO_OPEN: b }), ...is()], ["", "nico.example.com", "https://play.example.com", a === "on", b === "on"]);
+  assert.deepEqual([settings({ TV_VIDEO_NAME: "", TV_VIDEO_MEDIA: "", TV_VIDEO_RELAY: "off", TV_VIDEO_OPEN: "off" }), ...is()], ["", "", "", false, false]);
   for (const [what, all] of Object.entries({
     TV_VIDEO_NAME: ["@NAME@", "localhost", "https://nico.example.com", "nico.example.com/", "nico.example.com:443", "Nico.example.com", "a b.example.com", "nico.example.com)", "nico.example.com\n", ".example.com", "nico..example.com", "-nico.example.com", "nico-.example.com", "nico.example.1"],
-    TV_VIDEO_MEDIA: ["@MEDIA@", "http://play.example.com", "play.example.com", "https://play.example.com/", "https://a b", "https://localhost", "https://play.example.com-"], TV_VIDEO_RELAY: ["ON", "1", "true", " on", "@RELAY@"],
-  })) for (const wrong of all) assert.deepEqual([settings({ ...env, [what]: wrong }).split(" ")[0], ...is()], [what, "", "", false], wrong);
+    TV_VIDEO_MEDIA: ["@MEDIA@", "http://play.example.com", "play.example.com", "https://play.example.com/", "https://a b", "https://localhost", "https://play.example.com-"], TV_VIDEO_RELAY: ["ON", "1", "true", " on", "@RELAY@"], TV_VIDEO_OPEN: ["ON", "1", "yes"],
+  })) for (const wrong of all) assert.deepEqual([settings({ ...env, [what]: wrong }).split(" ")[0], ...is()], [what, "", "", false, false], wrong);
 });
 
 test("with a wrong setting it does not start", () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "tv-video-"));
   fs.writeFileSync(path.join(dir, "secret"), "11".repeat(32));
   const say = env => spawnSync(process.execPath, [path.join(import.meta.dirname, "tv-video.mjs"), "world", "https://nico.example.com", dir], { env: { ...process.env, ...env }, encoding: "utf8" });
-  assert.equal(say({ TV_VIDEO_NAME: "nico.example.com", TV_VIDEO_MEDIA: "https://play.example.com", TV_VIDEO_RELAY: "off" }).status, 0);
-  for (const what of ["TV_VIDEO_NAME", "TV_VIDEO_MEDIA", "TV_VIDEO_RELAY"]) { const r = say({ [what]: "http://nico.example.com" }); assert.deepEqual([r.status, r.stdout], [1, ""], what); assert.match(r.stderr, new RegExp(`^tv-video: ${what} has to be .+\n$`)); }
+  assert.equal(say({ TV_VIDEO_NAME: "nico.example.com", TV_VIDEO_MEDIA: "https://play.example.com", TV_VIDEO_RELAY: "off", TV_VIDEO_OPEN: "on" }).status, 0);
+  for (const what of ["TV_VIDEO_NAME", "TV_VIDEO_MEDIA", "TV_VIDEO_RELAY", "TV_VIDEO_OPEN"]) { const r = say({ [what]: "http://nico.example.com" }); assert.deepEqual([r.status, r.stdout], [1, ""], what); assert.match(r.stderr, new RegExp(`^tv-video: ${what} has to be .+\n$`)); }
   fs.rmSync(dir, { recursive: true });
 });
 

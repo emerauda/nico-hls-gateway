@@ -24,6 +24,9 @@
 //        stored about it: it goes on working after a restart, and on a second server that has the same secret. Only the pieces that are
 //        passed on belong to one look, which is in memory: after a restart, or on another server, such a video has to be loaded anew.
 //   GET  /w/<key>/<file>   the same for a world into whose player somebody pastes an address of the site, see class World
+//   GET  /w/open/<file>    with TV_VIDEO_OPEN=on: for the worlds of other people, which cannot have a key that stays one. With looks of their own,
+//                        and never with pieces that are passed on
+//        sm9.m3u8        in both of them: this one video, for a list that is written when a world is built. It is looked for when it is played
 //   POST /make           {"text": "<what was pasted>", "token": "<from Turnstile>"} -> title, length, quality, the address for VRChat and
 //                        until when it works, or why there is none. For the page, which is open to everybody; see class Check
 //   GET  /status.json    is this service well, and the site? For the page, and for whoever watches over it from outside
@@ -32,7 +35,7 @@
 // Players may be given another name than the one of the page: with TV_VIDEO_MEDIA=https://<name> every address that is handed out, and every
 // one in a list, leads there. So the page can stand behind a proxy that must not carry films (Cloudflare's, unless one pays for that).
 //
-// The site can see who asks: with TV_VIDEO_NAME=<name of the page> every request to it says "tv-video/1.0 (+https://<name>/)".
+// The site can see who asks: with TV_VIDEO_NAME=<name of the page> every request to it says "tv-video/1.1 (+https://<name>/)".
 //
 // What is never written to the disk: which videos, which addresses, who watches. The log has error codes only, and what is kept of
 // a day (class Tally) is how often something was played, asked for or refused, and nothing else. What the addresses of a world play is kept
@@ -51,7 +54,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { promisify } from "node:util";
 import zlib from "node:zlib";
 
-export const VERSION = "1.0.0";
+export const VERSION = "1.1.0";
 const HOST = "(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\\.)+[a-z][a-z0-9-]*[a-z0-9]";              // a name, as tv-video-install.sh takes it
 const PROGRAM = crypto.createHash("sha256").update(fs.readFileSync(import.meta.filename)).digest("hex").slice(0, 8);      // are two servers the same?
 const gzip = promisify(zlib.gzip), gunzip = promisify(zlib.gunzip);
@@ -68,10 +71,12 @@ export const set = {                   // ms where nothing else is said. The tes
   looks: 3,                            // looks at the same time
   many: [40, 10 * MIN, 15],            // not more than so many looks in so long, for each of those who ask (Videos.begun). The third number: of the
   few: [10, 10 * MIN, 5],              // page's, for one address of the net. few: for those there who have not passed the check of Cloudflare, if there is one
+  atonce: 4,                           // looks for one address of the net that wait for their turn or are under way: nobody fills the line of all the others
   verify: 4e3,                         // that Cloudflare has for its answer
   nos: 500,                            // refusals in memory
   quiet: MIN,                          // no look at all after the site has said "too many"
   sure: MIN,                           // that a clear "no" of the site is remembered
+  calm: 10 * MIN,                      // and for the worlds of others both hold for so much longer: what is gone may be in the list of a world for years
   unsure: 5e3,                         // that a failure is remembered: for those who have asked at the same moment
   known: 120,                          // names of videos in memory (one that a world has asked for has two), the ones used last
   list: 4 << 20,                       // bytes: a list that is longer (some 12 h) is not taken
@@ -86,6 +91,8 @@ export const set = {                   // ms where nothing else is said. The tes
   world: 1,                            // another number, and the addresses in the worlds are other ones: when the old ones have got around
   half: MIN,                           // that the first half of a number is remembered
   places: 1000,                        // addresses of a world that can play something at the same time
+  pause: 60,                           // s: a clip in the list of a world, when nothing is wrong with the video. With 10 s the list would run through all its
+                                       // videos, and ask for each of them
   stay: 6 * HOUR,                      // that such an address goes on playing its video after the last use, on top of the video's length
   asks: [20, 10 * MIN],                // numbers that a world asks for from one address of the net; and different places that it tries
   days: 8,                             // that the counts of a day are kept: today and a week
@@ -94,6 +101,7 @@ export const set = {                   // ms where nothing else is said. The tes
   media: "",                           // https://<name> that the players are given, "" = the one that was asked
   name: "",                            // of the page: the site is told that it is this one that asks. "" = it only hears which program it is
   relay: false,                        // are the pieces passed on that the site gives only to the holder of the cookie? If not, such a video is refused
+  others: false,                       // may the worlds of other people ask here as well?
 };
 const FRONT = { "X-Frontend-Id": "6", "X-Frontend-Version": "0", "Accept-Encoding": "gzip" };
 const userAgent = () => "tv-video/" + VERSION.replace(/\.\d+$/, "") + (set.name && ` (+https://${set.name}/)`);
@@ -101,7 +109,7 @@ const WWW = "https://www.nicovideo.jp", API = "https://nvapi.nicovideo.jp";
 const KEPT = "no-store, no-transform";  // by nobody on the way, and not packed or changed there either
 const M3U8 = "application/vnd.apple.mpegurl", JSON_TYPE = "application/json; charset=utf-8";
 const PLAYERS = /^(?:NSPlayer|ExoPlayer|AppleCoreMedia|stagefright)/;     // they get the master list at once, should one open play.m3u8
-const FILES = /^\/v\/((?:[a-z]{2})?\d{1,12})\.([0-9a-z]{3,6})\.([\w-]{22})\/(play\.m3u8|main\.m3u8|([va])(?:\.([0-9a-f]{12}))?(?:\.(\d{1,5})\.cmf[va]|\.m3u8|\.key))$/;
+const FILES = /^\/v\/(_{0,2}(?:[a-z]{2})?\d{1,12})\.([0-9a-z]{3,6})\.([\w-]{22})\/(play\.m3u8|main\.m3u8|([va])(?:\.([0-9a-f]{12}))?(?:\.(\d{1,5})\.cmf[va]|\.m3u8|\.key))$/;      // _: for the world of somebody else; __: from a list there
 export const outside = { request: (url, how, then) => https.request(url, how, then) };           // the tests put their own site here
 
 // the site's own words for "no" -> ours. The page has a sentence for each of ours, and there is a clip for each group
@@ -112,13 +120,18 @@ const REASONS = {
 };
 const PASSING = new Set(["busy", "down", "changed"]);                     // nothing is wrong with the video itself
 const LIMIT = new Set(["OURS", "QUIET"]);                                 // "busy" by our own count: so many looks already, or the pause after the site has said "too many"
+const OTHERS = new Set(["open", "list"]);                                 // the worlds of other people: what is pasted there, and what stands in their lists
 export const NOTICES = ["gone", "private", "sensitive", "member", "premium", "paid", "region", "site", "expired", "none"];
-const CLIPS = { later: "private", busy: "site", down: "site", changed: "site" };      // the others are called what the reason is called, or none
+export const MADE = [...NOTICES, "busy"];                                 // the clips. Only the first ten have an address in the list of a world, which cannot grow
+const CLIPS = { later: "private", down: "site", changed: "site" };      // the others are called what the reason is called, or none
 const DOT = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAQAAAAECAYAAACp8Z5+AAAADElEQVR42mNgoBwAAABEAAHpHptRAAAAAElFTkSuQmCC", "base64");      // a picture, 4 x 4
 /** The list of a clip, ten seconds */
-const clip = why => {
-  const one = `#EXTINF:10.0,\n${set.media}/notice/${CLIPS[why] ?? (NOTICES.includes(why) ? why : "none")}.ts\n`;
-  return `#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:10\n#EXT-X-MEDIA-SEQUENCE:0\n#EXT-X-PLAYLIST-TYPE:VOD\n${one}#EXT-X-ENDLIST\n`;
+// seconds: as long as this at least, the same again and again. That is for an address in a list, when nothing is wrong with the video itself:
+// after ten seconds the list would go on, and have one video after the other looked up
+const clip = (why, seconds = 0) => {
+  const one = `#EXTINF:10.0,\n${set.media}/notice/${CLIPS[why] ?? (MADE.includes(why) ? why : "none")}.ts\n`;
+  const times = Math.min(Math.max(1, Math.ceil(seconds / 10)), 8640);
+  return `#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:10\n#EXT-X-MEDIA-SEQUENCE:0\n#EXT-X-PLAYLIST-TYPE:VOD\n${Array(times).fill(one).join("#EXT-X-DISCONTINUITY\n")}#EXT-X-ENDLIST\n`;
 };
 
 export class No extends Error {        // there is nothing to play. why: ours, code: what the site said, id: of which video, when that is known
@@ -128,7 +141,7 @@ export class No extends Error {        // there is nothing to play. why: ours, c
 // ---- what was pasted
 
 const LINK = /(?:nicovideo\.(?:jp|life)\/(?:watch|shorts)(?:\/|\/?\?(?:[^\s#]*&)?v=)|nico\.ms\/)((?:[a-z]{2})?\d{1,12})(?![0-9a-z])/i;
-const OURS = /\/v\/((?:[a-z]{2})?\d{1,12})\.[0-9a-z]{3,6}\.[\w-]{22}\//;
+const OURS = /\/v\/_{0,2}((?:[a-z]{2})?\d{1,12})\.[0-9a-z]{3,6}\.[\w-]{22}\//, LISTED = /\/w\/[\w-]{4,16}\/((?:sm|so|ss|nm|nl)\d{1,12})\.m3u8/;
 const BARE = /(?<![0-9a-z])((?:sm|so|nm|nl|ss|lv)\d{1,12})(?![0-9a-z])/i;   // nl, nm: old; so: channels; ss: shorts; lv: broadcasts
 const DIRECT = { "youtube.com": "YouTube", "youtu.be": "YouTube", "x.com": "X", "twitter.com": "X" };      // VRChat plays these by itself
 
@@ -136,7 +149,7 @@ const DIRECT = { "youtube.com": "YouTube", "youtu.be": "YouTube", "x.com": "X", 
 export function find(text) {
   try { text = decodeURIComponent(text); } catch { /* a % that is only a % */ }
   text = text.normalize("NFKC");
-  let m = LINK.exec(text) ?? OURS.exec(text);
+  let m = LINK.exec(text) ?? OURS.exec(text) ?? LISTED.exec(text);
   if (!m) {
     const site = /https?:\/\/([^\s/?#]+)/i.exec(text);
     if (site) {
@@ -267,7 +280,7 @@ async function look(ids) {
     let w = await watch(ids[0]);
     const none = x => /^NOT_FOUND\b/.test(x.no?.code);
     if (none(w) && ids.length > 1) { const more = await Promise.all(ids.slice(1).map(id => watch(id))); w = more.find(x => !x.no) ?? more.find(x => !none(x)) ?? w; }
-    if (w.no) throw Object.assign(w.no, { id: w.id });
+    if (w.no) throw Object.assign(w.no, { id: none(w) && ids.length > 1 ? "#" + numberOf(w.id) : w.id });                // (none of them is there)
     const { video, media: m } = w.d, dm = m?.domand;
     const v = { id: /^(?:[a-z]{2})?\d{1,12}$/.test(video.id) ? video.id : w.id, title: String(video.title).replace(/\s+/g, " ").trim().slice(0, 300), seconds: Math.max(0, Math.round(Number(video.duration))) || 0, at };
     if (!dm) throw Object.assign(new No(payers(w.d) || "none"), { id: v.id });       // no picture for the one who asks: for whom is it?
@@ -285,7 +298,8 @@ async function look(ids) {
     const where = master((await site.get(r.d.data.contentUrl, "master")).toString(), v);
     v.files = {};
     for (const [k, url] of Object.entries(where)) await one.do(async () => {
-      const { lines, spots: [key, ...pieces] } = media((await site.get(url, "list", { most: set.list, long: "long" })).toString());
+      const { lines, spots: [key, ...pieces], seconds } = media((await site.get(url, "list", { most: set.list, long: "long" })).toString());
+      if (k === "v" && (!v.seconds || Math.abs(seconds - v.seconds) > 3)) v.seconds = Math.max(1, Math.round(seconds));      // only a part of it is for everybody: it is as long as what plays
       // the beginning of the file, which is a piece of its own, and the first real one: as a player would ask for them
       const [bytes, ...open] = await Promise.all([site.get(key.url, "key"), ...pieces.slice(0, 2).map(p => site.ask(p.url, { headers: { Range: "bytes=0-0" }, most: set.piece }))]);
       if (bytes.length !== 16) throw new No("changed", "key");
@@ -307,7 +321,7 @@ async function look(ids) {
     }, site.over);
     return v;
   } catch (e) {
-    if (e instanceof No) throw e;
+    if (e instanceof No) throw e.code === "OURS" ? new No("down", "SLOW") : e;        // (no turn with the lists before the time was over: the site has been asked, so this is a failure)
     throw new No("changed", where(e));  // an answer without something that was always there
   } finally {
     site.close();
@@ -341,7 +355,7 @@ function master(text, v) {
   return urls;
 }
 
-/** One list -> its lines, and those of them that lead somewhere: { line, url }, the key first, then the pieces */
+/** One list -> its lines, those of them that lead somewhere: { line, url }, the key first, then the pieces; and how long it is, s */
 function media(text) {
   const lines = [], pieces = [];
   let key = null, end = false, seconds = 0;
@@ -365,21 +379,24 @@ function media(text) {
     lines.push(line);
   }
   if (!key || !end || !pieces.length || !(seconds > 0)) throw new No("changed", "list");
-  return { lines, spots: [key, ...pieces] };
+  return { lines, spots: [key, ...pieces], seconds };
 }
 
 /** So many at the same time; the others wait for their turn, but not for ever */
 class Turns {
   line = [];
+  has = new Map();                     // whose -> how many turns
   constructor(free) { this.free = free; }
 
+  count(whose, n) { n += this.has.get(whose) ?? 0; n ? this.has.set(whose, n) : this.has.delete(whose); }
+
   /** signal: when it is over, nobody waits any more */
-  async take(signal) {
+  async take(signal, whose) {
     if (signal?.aborted) throw new No("busy", "OURS");
-    if (this.free > 0) { this.free--; return; }
+    if (this.free > 0) { this.free--; this.count(whose, 1); return; }
     await new Promise((ok, no) => {
       const leave = () => { clearTimeout(t); signal?.removeEventListener("abort", out); };
-      const mine = () => { leave(); ok(); };
+      const mine = { whose, go: () => { leave(); ok(); } };
       const out = () => { leave(); this.line.splice(this.line.indexOf(mine), 1); no(new No("busy", "OURS")); };
       const t = setTimeout(out, set.wait);
       signal?.addEventListener("abort", out);
@@ -387,15 +404,23 @@ class Turns {
     });
   }
 
-  give() { this.line.length ? this.line.shift()() : this.free++; }
+  /** The next one is the one who has the fewest turns now, and of those the first: nobody keeps the others waiting, however much he has asked for */
+  give(whose) {
+    this.count(whose, -1);
+    if (!this.line.length) return void this.free++;
+    const turns = x => this.has.get(x.whose) ?? 0, next = this.line.reduce((a, b) => (turns(b) < turns(a) ? b : a));
+    this.line.splice(this.line.indexOf(next), 1);
+    this.count(next.whose, 1);
+    next.go();
+  }
 
-  async do(what, signal) { await this.take(signal); try { return await what(); } finally { this.give(); } }
+  async do(what, signal, whose = "") { await this.take(signal, whose); try { return await what(); } finally { this.give(whose); } }
 }
 const one = new Turns(1);              // a list is worked on, of all looks together: the one of a night takes some 20 MB for a moment
 
 // ---- what has been done
 
-const HERE = "127.0.0.1", COUNTS = ["plays", "world", "page", "no", "bad", "bytes", "old"];
+const HERE = "127.0.0.1", COUNTS = ["plays", "world", "page", "no", "bad", "bytes", "old", "open"];
 /** Counts for the one who runs this, by the day in Japan. Which video it was, or for whom, is in none of them.
  *    plays        a player has fetched the list of the picture: once for every viewer and every loading, however he goes back and forth in
  *                 it. What only looks up the address (a yt-dlp) does not count
@@ -423,11 +448,11 @@ export class Tally {
   }
 
   note(what) { this.last[what] = Math.floor(Date.now() / 1000); this.news = true; }
-  played(ip) { if (ip !== HERE) { this.add("plays"); this.note("play"); } }
+  played(ip, open) { if (ip !== HERE) { this.add("plays"); if (open) this.add("open"); this.note("play"); } }
   /** host: the name under which a player or a world has asked */
   came(host, ip) { if (set.media && set.media !== "https://" + host && ip !== HERE) { this.add("old"); this.note("old"); } }
-  /** by: world or page. why: there is no video, otherwise nothing */
-  asked(by, ip, why) { if (ip !== HERE) this.add(!why ? by : PASSING.has(why) ? "bad" : "no"); }
+  /** by: world or page; for the worlds of others only what is played counts. why: there is no video, otherwise nothing */
+  asked(by, ip, why) { if (ip !== HERE && (why || by !== "open")) this.add(!why ? by : PASSING.has(why) ? "bad" : "no"); }
 
   save(file) {
     if (!this.news) return;
@@ -495,14 +520,22 @@ function heard(no, probe) {
 
 // ---- the videos in memory
 
+const numberOf = name => name.replace(/^\D+/, "");
+/** Is it the same one? sm9 and so9 are two videos, and "#9" is whatever has that number */
+const alike = (a, b) => a === b || ((a[0] === "#" || b[0] === "#") && numberOf(a) === numberOf(b));
+
 export class Videos {
   known = new Map();                   // number -> what look() has brought, the one used last at the end
-  nos = new Map();                     // number -> { until, no }
-  looking = new Map();                 // number -> the look that is under way
-  begun = { page: [], other: [], world: [], own: [] };                     // when the last looks began, and for whom: nobody can use up what the others need
+  nos = new Map();                     // number -> { began, until, no, firm }: which look it was, and what the site has said. firm: the same of before, when that
+                                       // was for certain and this is only a failure
+  looking = new Map();                 // number -> the look that is under way; "_" before it when it is for the worlds of others
+  begun = { page: [], other: [], world: [], open: [], list: [], own: [] };           // the last looks, { at, ip, one }, and for whom: nobody can use up what the others need
+  asking = new Set();                  // those of them that wait for their turn or are under way
   passed = new Map();                  // look -> a video whose pieces are passed on. Whoever has begun with a look goes on with it
   quiet = 0;
   turns = new Turns(set.looks);
+  looked = 0;                          // how many looks have begun: their order, also of two in the same millisecond
+  strangers = new Turns(Math.max(1, set.looks - 1));                       // the worlds of others never have all the turns at once
   count = {};
 
   add(what, n = 1) { this.count[what] = (this.count[what] ?? 0) + n; }
@@ -510,36 +543,73 @@ export class Videos {
   /** Will the site's signatures last? To begin with: for the whole video, and some more */
   holds(v, now, start) { return v.until - now > (start ? Math.min(v.seconds * 1000 + set.spare, 20 * HOUR) : MIN); }
 
-  /** Would the site have to be asked, if somebody wanted to begin with it now? */
-  asks(name, now = Date.now()) {
-    const v = this.known.get(name), past = this.nos.get(name);
-    return !(v && this.holds(v, now, true) && now - v.at < set.again) && !(past && past.until > now);
+  /** What is here of a video, null when that is nothing, or not good enough. start: a viewing begins with it, so it must be fresh */
+  here(name, now, start) {
+    const v = this.known.get(name);
+    return v && this.holds(v, now, start) && (!start || now - v.at < set.again) ? v : null;
   }
 
+  /** Would the site have to be asked, if somebody wanted to begin with it now? */
+  asks(name, now = Date.now()) { return !this.here(name, now, true) && !(this.nos.get(name)?.until > now); }
+
+  /** What the site has said against it, null when it has not, or when that was too long ago for those who ask now */
+  past(name, who, now) {
+    const p = this.nos.get(name), more = OTHERS.has(who) ? set.calm : 0;
+    if (p?.firm && p.firm.until + more > now) return p.firm.no;            // a failure since then says nothing about the video
+    return p && p.until + (PASSING.has(p.no.why) ? 0 : more) > now ? p.no : null;
+  }
+
+  /** May one more look begin for them? Then it is counted: { at, ip, one }. Or a No: they have had so many already, or the site has just said "too many".
+   *  one: what it is for. All that one question of a world can mean is looked for together, and is one thing that he waits for: three people in one house
+   *  who paste in the same moment make nine numbers, and each of them is to get his own */
+  may(who, ip, one = {}) {
+    const now = Date.now(), [most, time, part = most] = who === "other" ? set.few : set.many, each = who === "world" ? most : part;          // there his questions are counted
+    const begun = this.begun[who] = this.begun[who].filter(x => x.at > now - time), mine = { at: now, ip, one };
+    const his = new Set([...this.asking].filter(x => ip && x.ip === ip).map(x => x.one));
+    if (this.hushed(who)) return new No("busy", "QUIET");
+    if (begun.length >= most || (ip && begun.filter(x => x.ip === ip).length >= each)) return new No("busy", "OURS");
+    if (his.size >= set.atonce && !his.has(one)) return new No("busy", "OURS");
+    begun.push(mine);
+    this.asking.add(mine);
+    return mine;
+  }
+
+  hushed(who) { return Date.now() < this.quiet + (OTHERS.has(who) ? set.calm : 0); }
+
   /** The lists of a video. start: a viewing begins with it, so they must be fresh; otherwise the ones that are there.
-   *  name: "sm9", or "#9" when only the number is known (no two kinds share one). ip: when he gets only a part of the looks */
-  async get(name, start, who = "page", ip = "") {
-    const now = Date.now(), v = this.known.get(name), past = this.nos.get(name);
-    if (v && this.holds(v, now, start) && (!start || now - v.at < set.again)) return this.keep(name, v);
-    let no = past && past.until > now ? past.no : null;
+   *  name: "sm9", or "#9" when only the number is known (no two kinds share one). ip: who asks, when he gets only a part of the looks and of the turns. one: see may() */
+  async get(name, start, who = "page", ip = "", one) {
+    const now = Date.now(), v = this.here(name, now, start);
+    if (v) return this.keep(name, v);
+    let no = this.past(name, who, now);
     if (!no) {
-      let under = this.looking.get(name);
+      const key = (OTHERS.has(who) ? "_" : "") + name;                     // the others do not wait behind them
+      let under = this.looking.get(key);
       if (!under) {
-        under = this.look(name, who, ip).finally(() => this.looking.delete(name));
-        this.looking.set(name, under);
+        const mine = this.may(who, ip, one);                               // before anybody waits for it: his limit is his alone, and he does not hold a turn for nothing
+        if (mine instanceof No) this.add("no: " + (no = mine).why);
+        else this.looking.set(key, under = this.look(name, who, mine).finally(() => this.looking.delete(key)));
       }
-      const over = new AbortController();
-      const r = await Promise.race([under, sleep(set.wait, null, { ref: false, signal: over.signal }).catch(() => null)]);
-      over.abort();
-      if (r && !(r instanceof No)) return r;
-      no = r ?? new No("down", "SLOW");
+      if (under) {
+        const over = new AbortController();
+        const r = await Promise.race([under, sleep(set.wait, null, { ref: false, signal: over.signal }).catch(() => null)]);
+        over.abort();
+        if (r && !(r instanceof No)) return r;
+        no = r ?? new No("down", "SLOW");
+      }
     }
-    // the site does not answer, but what is here still plays: good enough. If it says that the video is gone, it is gone
-    if (v && PASSING.has(no.why) && this.holds(v, now, start)) return this.keep(name, v);
+    // the site does not answer, but what is here by now still plays: good enough. If it says that the video is gone, it is gone, whoever was told so
+    if (PASSING.has(no.why)) {
+      const is = this.known.get(name), word = this.past(name, who, Date.now());
+      if (word && !PASSING.has(word.why)) throw word;
+      if (is && this.holds(is, Date.now(), start)) return this.keep(name, is);
+    }
     throw no;
   }
 
   keep(name, v) {
+    const last = this.known.get(v.id);
+    if (last?.began > v.began) v = last;                                   // it has been looked at since, under its other name
     (v.names ??= new Set([v.id])).add(name);
     for (const k of new Set([name, v.id])) { this.known.delete(k); this.known.set(k, v); }
     while (this.known.size > set.known) this.known.delete(this.known.keys().next().value);
@@ -565,38 +635,68 @@ export class Videos {
 
   keep_part(mark, v) { this.passed.delete(mark); this.passed.set(mark, v); return v; }
 
-  /** -> what it has brought, or a No (never thrown: several may be waiting for it, or nobody any more) */
-  async look(name, who, ip = "") {
-    let no;
+  /** What is over goes, also when nobody comes any more: who has asked, above all */
+  tidy(now = Date.now()) {
+    for (const who in this.begun) this.begun[who] = this.begun[who].filter(x => x.at > now - (who === "other" ? set.few : set.many)[1]);
+    for (const [k, x] of this.nos) if (Math.max(x.until, x.firm?.until ?? 0) + set.calm < now) this.nos.delete(k);
+    this.forget(v => v.until < now);
+  }
+
+  /** What looks that began after this one have said for certain about the same video, or to the same question: the video, or a No; of several the newest.
+   *  An answer that has been under way for long does not undo that. id: which video this one is about ("#9": nothing with that number is there.
+   *  That is an answer about sm9 as well, but a refusal of sm9 is none about the others) */
+  since(began, name, id = name) {
+    let found = null;
+    const none = "#" + numberOf(id), take = (x, what) => { if (x.began > began) { began = x.began; found = what; } };
+    for (const [k, v] of this.known) if (k === name || alike(v.id, id)) take(v, v);
+    for (const [k, p] of this.nos) { const x = p.firm ?? p, of = x.no.id ?? k; if (!PASSING.has(x.no.why) && (k === name || of === id || of === none)) take(x, x.no); }
+    return found;
+  }
+
+  /** -> what it has brought, or a No (never thrown: several may be waiting for it, or nobody any more). mine: how it has been counted */
+  async look(name, who, mine = this.may(who, "")) {
+    let no, began = 0;                 // which look it is. 0 = the site has not been asked: then it does not count either
     try {
-      await this.turns.take();
-      try {
-        const now = Date.now(), [most, time, each = most] = who === "other" ? set.few : set.many;
-        const begun = this.begun[who] = this.begun[who].filter(x => x.at > now - time);
-        if (now < this.quiet) throw new No("busy", "QUIET");
-        if (begun.length >= most || (ip && begun.filter(x => x.ip === ip).length >= each)) throw new No("busy", "OURS");
-        begun.push({ at: now, ip });
+      if (mine instanceof No) throw mine;
+      const over = OTHERS.has(who) ? AbortSignal.timeout(Math.ceil(set.wait * 0.9)) : undefined;      // they wait twice, and not longer than the one who asks
+      const go = () => this.turns.do(async () => {
+        const now = Date.now();
+        if (who !== "own") {           // (our own looks are there to see how the site is)
+          const is = this.here(name, now, true), word = this.past(name, who, now);
+          if (is) return this.keep(name, is);                              // somebody else has had it looked at while this one waited
+          if (word) throw word;
+        }
+        if (this.hushed(who)) throw new No("busy", "QUIET");               // the site has said so meanwhile
+        began = ++this.looked;
         const v = await look(name.startsWith("#") ? ["sm", "so", "ss", "nm", "nl"].map(k => k + name.slice(1)) : [name]);
-        this.add("looks");
         heard(null, who === "own");
-        this.nos.delete(name);
-        return this.keep(name, v);
-      } finally {
-        this.turns.give();
-      }
+        const later = this.since(began, name, v.id);                       // closed since? Then whoever has asked after this one has been told so, perhaps under its other name
+        this.add(later instanceof No ? "no: " + later.why : "looks");
+        if (later) return later instanceof No ? later : this.keep(name, later);
+        for (const k of [name, v.id, "#" + numberOf(v.id)]) { const p = this.nos.get(k), x = p?.firm ?? p; if (x && (x.began < began || PASSING.has(x.no.why))) this.nos.delete(k); }
+        return this.keep(name, Object.assign(v, { began }));
+      }, over, mine.ip);
+      return await (OTHERS.has(who) ? this.strangers.do(go, over, mine.ip) : go());
     } catch (e) {
       no = e instanceof No ? e : new No("changed", where(e));
+    } finally {
+      this.asking.delete(mine);
+      if (!began) this.begun[who] = this.begun[who].filter(x => x !== mine);
     }
-    const now = Date.now();
-    this.add("no: " + no.why);
+    const later = began && !PASSING.has(no.why) ? this.since(began, name, no.id) : null;         // it has come out since, or has been closed for another reason
+    this.add(later && !(later instanceof No) ? "looks" : "no: " + (later ?? no).why);
+    if (!began || LIMIT.has(no.code)) return no;                           // that is no news about the video: the others may still ask
     heard(no, who === "own");
-    if (LIMIT.has(no.code)) return no;                                     // that is no news about the video: the others may still ask
+    // nothing stays of what was found before, under whatever name, and whoever is in the middle of it does not get to its end
+    if (!PASSING.has(no.why)) this.forget(v => v.began < began && (v.names.has(name) || v.names.has(no.id) || alike(v.id, no.id ?? name)));
+    if (later) return later instanceof No ? later : this.keep(name, later);
+    const now = Date.now(), word = this.past(name, who, now);
     if (no.why === "busy") this.quiet = now + set.quiet;
-    for (const [k, x] of this.nos) if (x.until < now || this.nos.size >= set.nos) this.nos.delete(k);
-    this.nos.set(name, { until: now + (PASSING.has(no.why) ? set.unsure : set.sure), no });
+    for (const [k, x] of this.nos) if (x.until + set.calm < now || this.nos.size >= set.nos) this.nos.delete(k);
     if (PASSING.has(no.why)) say(`no look: ${no.why} ${no.code}`);
-    // then nothing of it stays, under whatever name, and whoever is in the middle of it does not get to its end
-    else this.forget(v => v.names.has(name) || v.names.has(no.id) || (name[0] === "#" && v.id.replace(/^\D+/, "") === name.slice(1)));
+    if (PASSING.has(no.why) && word && !PASSING.has(word.why)) return word;                    // another look has been told more meanwhile
+    const p = this.nos.get(name), passing = PASSING.has(no.why);
+    this.nos.set(name, { began, until: now + (passing ? set.unsure : set.sure), no, firm: passing && p ? p.firm ?? (PASSING.has(p.no.why) ? undefined : p) : undefined });
     return no;
   }
 }
@@ -694,21 +794,25 @@ export class Relay {
  *                       same moment, however the halves were put together here
  *    p<3 digits>.m3u8   one of the places: plays the video that it was given to, for everybody in the world
  *    n-<why>.m3u8       a clip that says why there is nothing to play
- *  The key opens nothing else and is no secret for long: whoever takes the world apart has it. */
+ *    sm9.m3u8           one video, by its number, for the list of a world: it cannot be made in there, but written before
+ *  The key opens nothing else and is no secret for long: whoever takes the world apart has it.
+ *  who: world, or open for those of other people. Their key is that word. They have places and looks of their own, and in our addresses there
+ *  is a "_" before the number of their videos, or two when it stands in a list: so what is asked for later, with such an address, is known to
+ *  be for them as well. */
 export class World {
   halves = [];                         // { ip, upper, at, open: { n } }
   places = new Map();                  // number of the place -> { id, seconds, until }, the one used last at the end
   order = Array.from({ length: set.places }, (_, i) => i);                 // in which they are given out: one after the other, so that it takes long until
   next = 0;                            // an address from before plays another video, but nobody can tell from his own which ones the others have
   asks = [];                           // { ip, at }
-  tries = [];                          // { ip, k, at }: who has asked for which place
+  tries = [];                          // { ip, k, list, at }: who has asked for which place, or which video of a list
 
-  constructor(videos) {
-    this.videos = videos;
+  constructor(videos, who = "world") {
+    Object.assign(this, { videos, who });
     for (let i = set.places - 1; i > 0; i--) { const j = crypto.randomInt(i + 1); [this.order[i], this.order[j]] = [this.order[j], this.order[i]]; }
   }
 
-  key() { return mac(`world ${set.world}`, 12); }
+  key() { return this.who === "open" ? "open" : mac(`world ${set.world}`, 12); }
 
   upper(ip, digits) {
     const now = Date.now();
@@ -731,7 +835,7 @@ export class World {
   }
 
   async lower(ip, digits) {
-    const busy = () => { tally.asked("world", ip, "busy"); return this.lines("busy"); };
+    const busy = () => { tally.asked(this.who, ip, "busy"); return this.lines("busy"); };
     if (!this.may(ip, 1)) return busy();                                   // before it waits: many at once would all get through otherwise
     let all = this.fitting(ip, true);  // the picture may be a moment behind the text
     for (let i = 0; !all.length && i < 8; i++) { await sleep(250); all = this.fitting(ip, true); }
@@ -741,35 +845,51 @@ export class World {
     // to which of them it belongs is not known: so all of them stay open, until as many lower halves have come as there are upper ones
     const open = { n: Math.max(0, [...new Set(all.map(h => h.open))].reduce((n, o) => n + o.n, 0) - 1) };
     for (const h of all) h.open = open;
+    const one = {};                    // one question, however many numbers it can mean
     let why;                           // of the newest one, when none of them is a video
     const rows = await Promise.all(all.map(async (h, i) => {
       const n = Number(h.upper + digits);
       try {
-        const v = await this.videos.get("#" + n, true, "world");
+        const [v, id] = await this.find("#" + n, ip, false, one);
         why = "";
-        return `v|${n}|${v.id}|${this.place(v.id, v.seconds)}|${v.seconds}|${v.title.replaceAll("|", "｜").replaceAll("<", "＜").replaceAll(">", "＞")}`;
+        return `v|${n}|${v.id}|${this.place(id, v.seconds)}|${v.seconds}|${v.title.replaceAll("|", "｜").replaceAll("<", "＜").replaceAll(">", "＞")}`;
       } catch (no) {
         if (!(no instanceof No)) throw no;
         if (!i) why ??= no.why;
         return `n|${n}|${no.why}`;
       }
     }));
-    tally.asked("world", ip, why);
+    tally.asked(this.who, ip, why);
     return this.lines("ok", rows);
   }
 
-  /** Whoever asks for one place after the other wants to know what is played here: he gets the first few */
+  /** -> a video, and what it is called in our addresses. list: it stands in
+   *  the list of a world. Those of others have their own looks, so that there are some left for what is pasted */
+  async find(name, ip, list = false, one) {
+    const who = list && this.who === "open" ? "list" : this.who, open = OTHERS.has(who), v = await this.videos.get(name, true, who, ip, one);
+    if (open && v.relay) throw Object.assign(new No("relay"), { id: v.id });
+    return [v, (who === "list" ? "__" : open ? "_" : "") + v.id];
+  }
+
+  /** Whoever asks for one place after the other wants to know what is played here: he gets the first few. So many of the lists, too, counted by themselves */
   tried(ip, k) {
-    const now = Date.now();
+    const now = Date.now(), list = !/^\d/.test(k);
     this.tries = this.tries.filter(t => t.at > now - set.asks[1]);
-    const mine = this.tries.filter(t => t.ip === ip);
-    if (mine.some(t => t.k === k)) return true;
+    const mine = this.tries.filter(t => t.ip === ip && t.list === list), again = mine.find(t => t.k === k);
+    if (again) again.at = now;
+    if (again) return true;
     if (mine.length >= set.asks[0]) return false;
-    this.tries.push({ ip, k, at: now });
+    this.tries.push({ ip, k, list, at: now });
     return true;
   }
 
-  lines(state, rows = []) { this.videos.add("world: " + state); return ["TVVIDEO|1|" + state, ...rows, "end"].join("\n") + "\n"; }
+  tidy(now = Date.now()) {             // as in Videos
+    this.halves = this.halves.filter(h => h.at > now - set.half);
+    for (const k of ["asks", "tries"]) this[k] = this[k].filter(x => x.at > now - set.asks[1]);
+    for (const [i, p] of this.places) if (p.until < now) this.places.delete(i);
+  }
+
+  lines(state, rows = []) { this.videos.add(`${this.who}: ${state}`); return ["TVVIDEO|1|" + state, ...rows, "end"].join("\n") + "\n"; }
 
   /** The place that plays a video: the one it has already, or else the next one that is free */
   place(id, seconds) {
@@ -814,7 +934,7 @@ export class World {
     try { all = JSON.parse(fs.readFileSync(file)); } catch { /* the first start, or no use */ }
     for (const x of Array.isArray(all?.places) ? all.places : []) {
       const [k, p] = Array.isArray(x) ? x : [];
-      if (Number.isInteger(k) && k >= 0 && k < set.places && /^(?:[a-z]{2})?\d{1,12}$/.test(p?.id) && Number.isFinite(p.seconds) && Number.isFinite(p.until)) this.places.set(k, p);
+      if (Number.isInteger(k) && k >= 0 && k < set.places && /^_?(?:[a-z]{2})?\d{1,12}$/.test(p?.id) && Number.isFinite(p.seconds) && Number.isFinite(p.until)) this.places.set(k, p);
     }
     if (Number.isFinite(all?.flow?.since) && Number.isFinite(all.flow.bytes)) relay.flow = all.flow;
   }
@@ -883,12 +1003,13 @@ async function side({ videos, check }, ip, name, token) {
 
 // ---- the answers
 
-const WORLD = /^\/w\/([\w-]{16})\/(?:u(\d{4})\.png|l(\d{4})\.txt|p(\d{3})\.m3u8|n-([a-z]{4,9})\.m3u8)$/;
+const WORLD = /^\/w\/([\w-]{16}|open)\/(?:u(\d{4})\.png|l(\d{4})\.txt|p(\d{3})\.m3u8|n-([a-z]{4,9})\.m3u8|((?:sm|so|ss|nm|nl)[1-9]\d{0,11})\.m3u8)$/;
 
-export function serve(videos = new Videos(), world = new World(videos), relay = new Relay(), check = new Check()) {
+/** open: for the worlds of other people, null = they get nothing here */
+export function serve(videos = new Videos(), world = new World(videos), relay = new Relay(), check = new Check(), open = null) {
   const server = http.createServer({ requestTimeout: 15e3, headersTimeout: 10e3, keepAliveTimeout: 75e3 }, (q, s) => {       // longer than nginx keeps a connection to here
     s.on("error", () => {});           // the player has gone
-    answer({ videos, world, relay, check }, q, s).catch(e => { say("error: " + where(e)); refuse(s, 500); });
+    answer({ videos, world, relay, check, open }, q, s).catch(e => { say("error: " + where(e)); refuse(s, 500); });
   });
   server.maxConnections = 300;
   server.timeout = 60e3;               // a connection on which nothing moves
@@ -896,22 +1017,27 @@ export function serve(videos = new Videos(), world = new World(videos), relay = 
 }
 
 const asker = q => who(q.headers["x-real-ip"] ?? "");
+/** Is it a world that asks, as far as one can see? The worlds of others are given the name for the players, and no other. And what is for them is
+ *  not for pages of other sites that show films: a browser says when it asks for one of those, and a player in VRChat says nothing of the kind */
+const inside = q => (!set.media || set.media === "https://" + q.headers.host) && !(q.headers["sec-fetch-site"] === "cross-site" && q.headers["sec-fetch-dest"] !== "document");
 
 async function answer(all, q, s) {
-  const { videos, world } = all, file = q.url.split("?")[0], head = q.method === "HEAD";
+  const { videos, open } = all, file = q.url.split("?")[0], head = q.method === "HEAD";
   if (q.method === "POST") return file === "/make" ? make(all, q, s) : refuse(s, 404);
   if (q.method !== "GET" && !head) return refuse(s, 405);
   if (file === "/status") return send(s, head, status(all), JSON_TYPE);
   if (file === "/status.json") return send(s, head, well(all), JSON_TYPE);
   const w = WORLD.exec(file);
   if (w) {
-    if (!same(w[1], world.key())) return refuse(s, 403);
+    const world = w[1] === "open" ? open : all.world;
+    if (!world || !same(w[1], world.key()) || (open === world && !inside(q))) return refuse(s, 403);
     tally.came(q.headers.host, asker(q));
-    return play_in(all, q, s, w.slice(2));
+    return play_in({ ...all, world }, q, s, w.slice(2));
   }
   const m = FILES.exec(file);
   if (!m) return refuse(s, 404);
   if (!same(m[3], sign(m[1], m[2]))) { videos.add("wrong signature"); return refuse(s, 403); }
+  if (m[1][0] === "_" && !(open && inside(q))) return refuse(s, 403);
   tally.came(q.headers.host, asker(q));
   return play(all, q, s, m[1], parseInt(m[2], 36) * HOUR - Date.now(), file.slice(0, file.lastIndexOf("/") + 1), m.slice(4));
 }
@@ -921,17 +1047,18 @@ const BEGAN = Math.floor(Date.now() / 1000), spent = ({ flow }) => Date.now() - 
  *  check: the key with which the page can ask for a token, or null */
 const well = ({ relay, check }) => JSON.stringify({ v: 1, now: Math.floor(Date.now() / 1000), up: BEGAN, site: health.tell(), relay: set.relay && !spent(relay), check: check.site || null }) + "\n";
 
-const status = ({ videos: v, relay }) => {
+const status = ({ videos: v, relay, open }) => {
   const mb = n => Math.round(n / 1e5) / 10;
-  return JSON.stringify({ known: v.known.size, begun: Object.values(v.begun).flat().length, passed: v.passed.size, ...v.count, "pieces in memory, MB": mb(relay.size), "fetched and passed on today, MB": mb(relay.flow.bytes), up: BEGAN, site: health.tell(), tally: tally.tell(relay) }, null, 1) + "\n";
+  return JSON.stringify({ known: v.known.size, begun: Object.values(v.begun).flat().length, passed: v.passed.size, ...v.count, "pieces in memory, MB": mb(relay.size), "fetched and passed on today, MB": mb(relay.flow.bytes), "worlds of others": open ? `on, ${open.places.size} places` : "off", up: BEGAN, site: health.tell(), tally: tally.tell(relay) }, null, 1) + "\n";
 };
 
 /** The two master lists, the lists and the keys. HEAD is answered as GET is, so it can lead to a look as well; only for a piece it cannot */
-async function play({ videos, relay }, q, s, id, left, base, [what, k, mark, n], who = "page") {
-  const head = q.method === "HEAD", his = who === "page" ? asker(q) : "";
+async function play({ videos, relay }, q, s, name, left, base, [what, k, mark, n], who = "page") {
+  const head = q.method === "HEAD", ip = asker(q), open = name[0] === "_", id = name.replace(/^_+/, ""), list = name.startsWith("__");
+  if (open) who = list ? "list" : "open";
   if (what === "play.m3u8") {
     if (!PLAYERS.test(q.headers["user-agent"] ?? "")) {
-      if (left > 0) await videos.get(id, true, who, his).catch(() => {});       // so that main.m3u8, which comes next, is ready, or says why not
+      if (left > 0) await videos.get(id, true, who, ip).catch(() => {});        // so that main.m3u8, which comes next, is ready, or says why not
       return send(s, head, `#EXTM3U\n#EXT-X-VERSION:6\n#EXT-X-INDEPENDENT-SEGMENTS\n${set.media}${base}main.m3u8\n`, M3U8);
     }
     what = "main.m3u8";
@@ -941,12 +1068,13 @@ async function play({ videos, relay }, q, s, id, left, base, [what, k, mark, n],
   try {
     const late = left < -set.grace && !mark;
     if (late && first) throw new No("expired");
-    v = mark ? videos.part(id, mark) : late ? videos.rest(id) : await videos.get(id, first, who, his);
+    v = mark ? videos.part(id, mark) : late ? videos.rest(id) : await videos.get(id, first, who, ip);
     if (!v || (late && left < -set.grace - v.seconds * 1000)) throw new No("expired");        // whoever has begun in time gets to the end
+    if (open && v.relay) throw new No("relay");
   } catch (no) {
     if (!(no instanceof No)) throw no;
     videos.add(first ? "clip: " + no.why : "refused");
-    return first ? send(s, head, clip(no.why), M3U8) : refuse(s, PASSING.has(no.why) ? 503 : 410);
+    return first ? send(s, head, clip(no.why, list && PASSING.has(no.why) ? set.pause : 0), M3U8) : refuse(s, PASSING.has(no.why) ? 503 : 410);
   }
   if (first) {
     if (!head) videos.add("plays");
@@ -955,7 +1083,7 @@ async function play({ videos, relay }, q, s, id, left, base, [what, k, mark, n],
   if (n) return mark ? pass(videos, relay, q, s, v, k, Number(n)) : refuse(s, 404);
   const f = v.files[what];
   if (!f) return refuse(s, 404);
-  if (k === "v" && !head && !Buffer.isBuffer(f)) tally.played(asker(q));   // its list: a player asks for it once, and a yt-dlp does not
+  if (k === "v" && !head && !Buffer.isBuffer(f)) tally.played(ip, open);   // its list: a player asks for it once, and a yt-dlp does not
   if (Buffer.isBuffer(f)) return send(s, head, f, "application/octet-stream");
   if (/\bgzip\b(?!\s*;\s*q=0(?:\.0*)?\s*(?:,|$))/.test(q.headers["accept-encoding"] ?? "")) return send(s, head, f.packed, M3U8, { "Content-Encoding": "gzip" });
   const more = { "Content-Type": M3U8, "Content-Length": f.size, "Cache-Control": KEPT };
@@ -1020,14 +1148,26 @@ async function pass(videos, relay, q, s, v, k, n) {
   return undefined;
 }
 
-async function play_in(all, q, s, [upper, lower, place, why]) {
+async function play_in(all, q, s, [upper, lower, place, why, id]) {
   const { world } = all, head = q.method === "HEAD", ip = asker(q);
   if (upper) { if (!head) world.upper(ip, upper); return send(s, head, DOT, "image/png"); }
   if (lower) return send(s, head, head ? "" : await world.lower(ip, lower), "text/plain; charset=utf-8");
   if (why) return send(s, head, clip(why), M3U8);
+  if (id) {
+    // it leads on only when there is something to play. Otherwise anybody could have signed addresses made here, and with them use up looks
+    try {
+      if (!world.tried(ip, id)) throw new No("busy", "OURS");
+      const [, name] = await world.find(id, ip, true);
+      return play(all, q, s, name, HOUR, address(name).base, ["play.m3u8"], world.who);
+    } catch (no) {
+      if (!(no instanceof No)) throw no;
+      world.videos.add("clip: " + no.why);
+      return send(s, head, clip(no.why, PASSING.has(no.why) ? set.pause : 0), M3U8);
+    }
+  }
   const p = world.tried(ip, place) ? world.plays(Number(place)) : null;
   if (!p) { world.videos.add("clip: expired"); return send(s, head, clip("expired"), M3U8); }
-  return play(all, q, s, p.id, HOUR, address(p.id).base, ["play.m3u8"], "world");
+  return play(all, q, s, p.id, HOUR, address(p.id).base, ["play.m3u8"], world.who);
 }
 
 async function make(all, q, s) {
@@ -1087,11 +1227,12 @@ export async function round(videos) {
 }
 
 /** What the unit says -> what is wrong with it, or "" */
-export function settings({ TV_VIDEO_NAME: name = "", TV_VIDEO_MEDIA: media = "", TV_VIDEO_RELAY: relay = "" }) {
+export function settings({ TV_VIDEO_NAME: name = "", TV_VIDEO_MEDIA: media = "", TV_VIDEO_RELAY: relay = "", TV_VIDEO_OPEN: open = "" }) {
   if (name && !new RegExp(`^${HOST}$`).test(name)) return "TV_VIDEO_NAME has to be the name of the page";
   if (media && !new RegExp(`^https://${HOST}$`).test(media)) return "TV_VIDEO_MEDIA has to be https://<name>";
   if (!["on", "off", ""].includes(relay)) return "TV_VIDEO_RELAY has to be on or off";
-  Object.assign(set, { name, media, relay: relay === "on" });
+  if (!["on", "off", ""].includes(open)) return "TV_VIDEO_OPEN has to be on or off";
+  Object.assign(set, { name, media, relay: relay === "on", others: open === "on" });
   return "";
 }
 
@@ -1112,18 +1253,20 @@ async function main([what, ...more]) {
   catch (e) { console.error("tv-video: " + (e.code === "EACCES" ? "the secret can only be read as root" : "no secret (64 hex digits), so there is nothing to sign with")); process.exit(1); }
   process.on("uncaughtException", e => { console.error("fatal: " + where(e)); process.exit(1); });
   const videos = new Videos(), world = new World(videos), relay = new Relay();
+  const open = set.others ? new World(videos, "open") : null;
   if (what === "world") return void process.stdout.write(world.list(site).join("\n") + "\n");
   const { RUNTIME_DIRECTORY: memory, STATE_DIRECTORY: disk } = process.env, places = memory && path.join(memory, "places"), counts = disk && path.join(disk, "counts");
-  const save = () => { if (places) world.save(places, relay); if (counts) tally.save(counts); };
+  const save = () => { if (places) world.save(places, relay); if (places && open) open.save(places + ".open", relay); if (counts) tally.save(counts); };
+  if (places && open) open.load(places + ".open", relay);
   if (places) world.load(places, relay);
   if (counts) tally.load(counts);
-  setInterval(save, MIN);              // for the day on which it falls over
+  setInterval(() => { for (const x of [videos, world, open]) x?.tidy(); save(); }, MIN);            // saved for the day on which it falls over
   const look = () => round(videos).catch(e => say("error: " + where(e)));
   setInterval(look, MIN / 2);
   look();
   process.on("SIGTERM", () => { save(); process.exit(0); });
   if (!what && process.env.LISTEN_FDS !== "1") { console.error("tv-video: there is no way in: start tv-video.socket"); process.exit(1); }
-  serve(videos, world, relay, check).listen(what ? { port: Number(what), host: "127.0.0.1" } : { fd: 3 });
+  serve(videos, world, relay, check, open).listen(what ? { port: Number(what), host: "127.0.0.1" } : { fd: 3 });
 }
 
 if (process.argv[1] && import.meta.filename === path.resolve(process.argv[1])) main(process.argv.slice(2));

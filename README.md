@@ -2,9 +2,11 @@
 
 [English](#english)
 
-ニコニコ動画の URL を、VRChat の動画プレイヤーで再生できる URL に変えるサーバーです。変換ページのほかに、ワールドの中から使うための API があります。
+ニコニコ動画の URL を、VRChat の動画プレイヤーで再生できる URL に変えるサーバーです。変換ページのほかに、ワールドの動画プレイヤーに貼られた URL をその場で変換する Unity の部品と、そのための API があります。
 
-非公式のものです。株式会社ドワンゴ（ニコニコ）や VRChat Inc. とは関係がなく、承認も受けていません。
+**ワールドを作る方へ**: iwaSync3、VizVid、YamaPlayer、KineL式(りら式)VideoPlayer でニコニコ動画を再生できるようにする方法は、[docs/players.md](docs/players.md) にあります。サーバーを用意しなくても使えます。
+
+非公式のものです。株式会社ドワンゴ（ニコニコ）、VRChat Inc.、各プレイヤーの作者とは関係がなく、承認も受けていません。
 
 https://video.emerauda.com/ は、このプログラムで動かしているサービスです（ページのデザインは別のものです）。
 
@@ -34,9 +36,11 @@ flowchart LR
 
 ## VRChat での使い方
 
-1. VRChat の設定で「Allow Untrusted URLs」をオンにします。見る人それぞれに必要です。
-2. ワールドのプレイヤーで、iwaSync3 なら「Live」、ほかのプレイヤーなら「AVPro」を選びます。
+1. VRChat の設定の「信頼されていないURLを許可する」（Allow Untrusted URLs）をオンにします。見る人それぞれに必要です。
+2. ワールドのプレイヤーで、iwaSync3 なら「Live」、ほかのプレイヤーなら「AVPro」（「Live」や「Stream」という名前のこともあります）を選びます。
 3. 変換ページで作った URL を、プレイヤーの URL の欄に貼ります。URL は 24 時間使えます。それまでに見始めた人は、最後まで見られます。
+
+[部品](docs/players.md#部品を入れる)の入ったワールドでは、2 と 3 の代わりに、ニコニコ動画の URL をそのまま貼れます。
 
 Public と Group Public のインスタンスでは、ワールドの作者の許可も要ります。VRChat の Web サイトにある「Edit World Info」の「Video Player Allowed Domains」に、変換した URL のドメインを加えてもらってください。
 
@@ -99,7 +103,7 @@ sudo curl --unix-socket /run/tv-video.sock http://localhost/status
 ```
 
 - `check` は、インストールの最後と同じことを確かめます。
-- `journalctl` に出るのは、起動と停止、エラーの種類です。`no look: changed` が続き、下の `site.ok` も `false` のときは、ニコニコの返事の形が変わっています。プログラムを直すまで使えません。DRM の付いた動画を調べたときにも、`no look: changed` が出ます。
+- `journalctl` に出るのは、起動と停止、エラーの種類です。`no look: changed` が続き、下の `site.ok` も `false` のときは、ニコニコの返事の形が変わっています。プログラムを直すまで使えません。暗号の形がほかと違う動画（DRM の付いたものなど）を調べたときにも、`no look: changed` が出ます。
 - `/status` は、再生や変換の回数です。サーバーの中からだけ見られます。
 
 外から監視するときは `https://nico.example.com/status.json` を使えます。`site.ok` が `true` なら、最後に調べたとき（`site.at`、Unix 時間）に、ニコニコから正しい返事が来ています。
@@ -112,7 +116,7 @@ sudo curl --unix-socket /run/tv-video.sock http://localhost/status
 sudo /usr/local/lib/tv-video/install.sh remove
 ```
 
-`/etc/tv-video/secret` の秘密が残ります。秘密も消すときは、`remove` の代わりに `remove all` とします。`remove` のあとなら、クローンしたフォルダーで `sudo bash server/tv-video-install.sh remove all` を実行します。[中継](#中継)の設定をしていたときは、それも残ります。秘密が変わると、それまでに変換した URL と、[ワールドに入れた URL](docs/world.md) は使えなくなります。パッケージと証明書は、そのまま残ります。
+`/etc/tv-video/secret` の秘密が残ります。秘密も消すときは、`remove` の代わりに `remove all` とします。`remove` のあとなら、クローンしたフォルダーで `sudo bash server/tv-video-install.sh remove all` を実行します。[中継](#中継)や、[ほかの人のワールドから使えるようにする](#ほかの人のワールドから使えるようにする)設定をしていたときは、それも残ります。秘密が変わると、それまでに変換した URL と、[ワールドに入れた URL](docs/world.md) は使えなくなります。パッケージと証明書は、そのまま残ります。
 
 ## 必要なときだけ使う設定
 
@@ -181,18 +185,46 @@ sudo systemctl daemon-reload
 sudo systemctl restart tv-video
 ```
 
+### ほかの人のワールドから使えるようにする
+
+ワールドからの入口（[API](docs/world.md)）は、初期設定では、サーバーごとの鍵がないと使えません。次のようにすると、鍵の代わりに `open` と書いた URL でも使えるようになります。1.1.0 からの機能なので、それより前の版では、先に[更新](#更新)してください。
+
+```bash
+sudo systemctl edit --drop-in=open.conf --stdin tv-video <<'EOF'
+[Service]
+Environment=TV_VIDEO_OPEN=on
+EOF
+sudo systemctl restart tv-video
+sudo curl -s --unix-socket /run/tv-video.sock http://localhost/status | grep worlds
+```
+
+最後の行で `"worlds of others": "on, 0 places"` と出れば、使えるようになっています。
+
+`https://nico.example.com/w/open`（2 つ目のドメイン名があるときは、そちら）を、[部品](docs/players.md#自分のサーバーを使う)の「変換サーバー」に入れれば、だれのワールドでも使えます。再生リストに書ける `https://nico.example.com/w/open/sm9.m3u8` の形の URL も、だれでも作れます。
+
+知らない人が使うので、自分のワールドや変換ページとは別の枠で数えます（[上限](#上限)）。ただし、ニコニコが「多すぎる」と返したときの 1 分の休みは、自分のワールドと変換ページにもかかります。中継の要る動画は、この入口では再生できません。中継をオンにしていても同じです。
+
+この設定は、更新しても、アンインストールしても残ります。やめるときは、次のようにします。使っていたワールドでは、ニコニコ動画が再生できなくなります。
+
+```bash
+sudo rm /etc/systemd/system/tv-video.service.d/open.conf
+sudo systemctl daemon-reload
+sudo systemctl restart tv-video
+```
+
 ## 上限
 
 「1 人」は、接続元の IP アドレスで数えます（IPv6 は先頭の 64 ビット）。同じ回線を使う人は、合わせて 1 人になります。
 
 | 何を | どれだけ | 決めている所 |
 |---|---|---|
-| ニコニコで調べる動画 | 変換ページとワールドで、それぞれ 10 分に 40 本（変換ページは 1 人 15 本まで）。同時に 3 本。ニコニコが「多すぎる」と返したら 1 分休む | `tv-video.mjs` の `many`、`looks`、`quiet` |
+| ニコニコで調べる動画 | 変換ページとワールドで、それぞれ 10 分に 40 本（変換ページは 1 人 15 本まで）。同時に 3 本で、1 人が待てるのは、調べている分も入れて 4 本。ニコニコが「多すぎる」と返したら 1 分休む | `tv-video.mjs` の `many`、`looks`、`atonce`、`quiet` |
 | Turnstile の確認を通っていない人の動画 | 上の 40 本とは別に、10 分に 10 本（1 人 5 本まで） | `tv-video.mjs` の `few` |
+| [`open`](#ほかの人のワールドから使えるようにする) を使うワールド | 上の 40 本とは別に、全部を合わせて 10 分に 40 本（1 人 15 本まで）。再生リストに書いた URL の分は、さらに別に同じ数。同時に 2 本。ニコニコが「多すぎる」と返したら 11 分休む | `tv-video.mjs` の `many`、`calm` |
 | 変換ページ | 1 人 1 分に 2 回（続けて 16 回まで） | `tv-video.conf` の `tvv_make` |
 | ワールド | 1 人 10 分に 20 本 | `tv-video.mjs` の `asks` |
 | 変換した URL | 24 時間（ちょうどの時刻に切り上げ） | `tv-video.mjs` の `life` |
-| 調べた動画を覚えておく時間 | 1 時間、120 本まで | `tv-video.mjs` の `again`、`known` |
+| 調べた動画を、調べ直さずに使う時間 | 1 時間。全部を合わせて 120 本まで（ワールドのプレイヤーに貼られた動画は、2 本に数えます） | `tv-video.mjs` の `again`、`known` |
 | 中継 | 全員で毎秒 12.5 MB、24 時間に 50 GB | `tv-video.mjs` の `speed`、`flow` |
 | メモリーと CPU | 200 MB、CPU 1 つの半分 | `tv-video.service` |
 
@@ -208,11 +240,14 @@ sudo systemctl restart tv-video
 
 - 再生、変換、断った数と、最後に再生された時刻（`/var/lib/private/tv-video/`、日ごとの数は 8 日分）
 - エラーの種類（journal）
-- ワールドの URL に割り当てた動画の番号と長さ（`/run/tv-video/`。メモリーの上なので、マシンを再起動すると消えます）
+- ワールドの URL に割り当てた動画の番号と長さ（`/run/tv-video/`。だれが使ったかは入りません。メモリーの上なので、マシンを再起動すると消えます）
 
-接続元の IP アドレスは、上限を数えるためと、[ワールドから届いた番号](docs/world.md)を組み合わせるために、メモリーの中だけで使います。
+メモリーの中だけに置くものもあります。
 
-ニコニコには、調べた動画と、`tv-video/1.0 (+https://nico.example.com/)` という User-Agent が伝わります。映像と音を受け取る人の IP アドレスも、ニコニコのサイトで見るときと同じように伝わります（中継した動画を除く）。Turnstile を使うと、変換する人のブラウザーは Cloudflare にもつながります。
+- 接続元の IP アドレス。上限を数えるためと、[ワールドから届いた番号](docs/world.md)を組み合わせるために使い、10 分ほどで消します。ワールドから開かれた URL（どの動画かが分かります）も、そのあいだは一緒に置きます
+- 最近調べた 120 本までの、番号と題名。ニコニコから受け取った URL の期限（1 日ほど）まで置きます
+
+ニコニコには、調べた動画と、`tv-video/1.1 (+https://nico.example.com/)` という User-Agent が伝わります。映像と音を受け取る人の IP アドレスも、ニコニコのサイトで見るときと同じように伝わります（中継した動画を除く）。Turnstile を使うと、変換する人のブラウザーは Cloudflare にもつながります。
 
 ## 規約と責任
 
@@ -228,7 +263,8 @@ sudo systemctl restart tv-video
 
 ## ワールドの中から使う
 
-プレイヤーに貼られたニコニコ動画の URL を、変換ページを開かずに再生するための API があります。ワールドに入れる部品は、このリポジトリにはありません。自分で作る方は [docs/world.md](docs/world.md) を見てください。
+- プレイヤーに貼られたニコニコ動画の URL を、変換ページを開かずに再生する部品（試験版）が [unity/](unity/com.emerauda.nico-hls-gateway) にあります。入れ方、プレイヤーごとの違い、再生リストへの書き方は [docs/players.md](docs/players.md) にまとめました。
+- 自分でスクリプトを書く方のために、API の説明が [docs/world.md](docs/world.md) にあります。
 
 ## テスト
 
@@ -238,11 +274,16 @@ node --test
 
 ニコニコの代わりになるサーバーをテストの中で動かすので、外にはつながりません。
 
+Unity の部品のテストは、この中にはありません。
+
 再生できない理由を知らせる映像（`server/video/notice/`）は、`tools/notices.mjs` で作ったものです。文とコマンドは、このファイルの先頭にあります。作り直すには Chrome と ffmpeg が要り、文字の書体が今のものと少し変わります。
 
-## 謝辞
+## スペシャルサンクス
 
-ニコニコの API については、[yt-dlp](https://github.com/yt-dlp/yt-dlp) から学びました。URL を変換して VRChat で再生するという考えと、1 行だけのリストを先に渡す工夫は、[nicovrc.net](https://nicovrc.net/) から来ています。どちらのコードも使っていません。
+- 茅野ななみさん（[nicovrc.net](https://nicovrc.net/)）。ニコニコ動画の URL を変換して VRChat で再生するという考えと、1 行だけのリストを先に渡す工夫は、nicovrc.net から来ています。
+- [yt-dlp](https://github.com/yt-dlp/yt-dlp)。ニコニコの API について、ここから学びました。
+
+どちらのコードも使っていません。
 
 ## ライセンス
 
@@ -252,15 +293,17 @@ node --test
 
 ## English
 
-A server that turns the address of a Niconico video into one that the video players in VRChat can play. It has a page for converting, and an API for worlds.
+A server that turns the address of a Niconico video into one that the video players in VRChat can play. It has a page for converting, a Unity package that does it right in the video player of a world, and an API for worlds.
 
-Unofficial: not affiliated with or approved by DWANGO Co., Ltd. (Niconico) or VRChat Inc. A service that runs on it: https://video.emerauda.com/en/ (with a page of another design).
+**If you make worlds**: [docs/players.en.md](docs/players.en.md) tells how to play Niconico videos in iwaSync3, VizVid, YamaPlayer and KineLVideoPlayer. You do not need a server for that.
+
+Unofficial: not affiliated with or approved by DWANGO Co., Ltd. (Niconico), VRChat Inc. or the authors of the players. A service that runs on it: https://video.emerauda.com/en/ (with a page of another design).
 
 **How it works.** Niconico gives every visitor, even without an account, the playlists, the keys and a cookie that is needed to load them. VRChat's player is only handed an address, so it never has that cookie. This server asks Niconico as a visitor without an account, and passes the playlists and keys on under a signed address. Picture and sound go from Niconico straight to each viewer, except for relayed videos (see below). Nothing is decrypted or saved.
 
 **What does not play.** Videos that need an account (sensitive, members-only, premium, paid), videos refused because of the country, a few channel videos (see the relay below), videos with DRM, videos longer than about 12 hours, live broadcasts, lists and series. Comments are not shown. Quest and phones have not been tested.
 
-**In VRChat.** Everybody who watches needs “Allow Untrusted URLs”. Choose “Live” in iwaSync3 or “AVPro” in other players. In Public and Group Public instances the creator of the world has to add the domain to “Video Player Allowed Domains”. An address works for 24 hours.
+**In VRChat.** Everybody who watches needs “Allow Untrusted URLs”. Choose “Live” in iwaSync3 or “AVPro” in other players (some call it “Live” or “Stream”). In Public and Group Public instances the creator of the world has to add the domain to “Video Player Allowed Domains”. An address made on the page works for 24 hours.
 
 **Installing.** It needs Debian 13 with Debian's own nginx (not the one of nginx.org), a public IPv4 address with ports 80 and 443, and a domain name with an A record and no AAAA record. It cannot be used next to a site whose `listen` line has an IP address in front of 443: even if it says `installed`, visitors get that other site.
 
@@ -280,9 +323,12 @@ sudo bash server/tv-video-install.sh install server nico.example.com new
 - Unless you are an Enterprise customer, Cloudflare's terms require a separate paid service to serve video through its proxy. To put only the page behind it, give the players a second name that leads straight to the server: `install server nico.example.com play.example.com`, with one certificate for both. Add the second name to “Video Player Allowed Domains”, and give your worlds a new list of addresses under it. Then switch the proxy on for the page's name only, with the SSL/TLS mode “Full (strict)”, once nothing is played under that name any more (`tally.old` in `/status` is the time of the last use). Name both at every update.
 - For Cloudflare Turnstile on the page: `install.sh turnstile < keys.txt`, a file with the site key and the secret key, one on each line. Nothing is changed before Cloudflare has confirmed the secret key. Whether the site key belongs to it shows only on the page: convert a video there and see whether `check: good` in `/status` goes up. Use one that has not been looked at within the last hour, and not sm9, which the script looks at itself: those need no check, so nothing is counted. Those who have not passed the check share 10 videos in 10 minutes (5 for each IP address), separate from the 40 for the page.
 - The relay is off by default. With a few channel videos, even picture and sound are sent only to the holder of the cookie. With the lines `[Service]` and `Environment=TV_VIDEO_RELAY=on` ([command](#中継)) your server fetches these videos and sends them on, so it is you who transmits them, up to 50 GB a day, in and out together. The setting stays when you update or remove tv-video.
+- The entrance for worlds needs the key of your server. With the lines `[Service]` and `Environment=TV_VIDEO_OPEN=on` ([command](#ほかの人のワールドから使えるようにする)) the word `open` works in its place, for anybody's world: `https://nico.example.com/w/open` (if the players have a second name, only under that one). This needs version 1.1.0 or later. These worlds have limits of their own, but when Niconico says “too many”, the pause of a minute is for your page and your own worlds as well. Videos that need the relay are refused there. This setting stays as well. `/status` then says `"worlds of others": "on, …"`.
 
-**Limits and records.** Two conversions a minute for each IP address (with IPv6, for each /64); 40 videos in 10 minutes for the page as a whole (15 for each IP address), and as many for all worlds together. The numbers are in `server/tv-video.mjs` (`set`) and `server/tv-video.conf`. Which videos are played, and by whom, is not written to disk; counts and kinds of errors are.
+**Limits and records.** Two conversions a minute for each IP address (with IPv6, for each /64); 40 videos in 10 minutes for the page as a whole (15 for each IP address), as many for all your worlds together, and for those that use `open` another 40 for what is pasted into a player and 40 for playlists (15 of each for one IP address). Inside a world, each IP address can ask for 20 videos in 10 minutes. One IP address can have four of them waiting or being looked up at a time. The numbers are in `server/tv-video.mjs` (`set`) and `server/tv-video.conf`. Which videos are played, and by whom, is not written to disk; counts, the time of the last playback and kinds of errors are. In memory are the IP addresses, for ten minutes or so, together with what was opened from a world, and the numbers and titles of the last 120 videos, for up to a day.
 
 **Terms.** Section 2 of [Niconico's terms](https://account.nicovideo.jp/rules/account) forbids downloading video data through software or third-party sites unless this is expressly permitted. I could not confirm that a service like this is permitted. If you run one, read the terms yourself: the decision and the responsibility are yours. It uses interfaces that are not public and can change any day. Do not raise the limits: the load falls on Niconico. Do not use it to save or redistribute videos, or to get round limits by country. Rights holders, please open an [issue](https://github.com/emerauda/nico-hls-gateway/issues), or write to [@Aoi_Emerauda](https://x.com/Aoi_Emerauda) on X about what should not be public.
 
-**More.** Worlds: [docs/world.md](docs/world.md). Tests: `node --test`. What is known here about Niconico's interfaces was learned from [yt-dlp](https://github.com/yt-dlp/yt-dlp), and the idea of converting addresses for VRChat, as well as that of a first list with a single line, comes from [nicovrc.net](https://nicovrc.net/); no code was taken from either. Licence: [MIT](LICENSE), for this program only, not for the videos or their sound.
+**Special thanks.** Nanami Chino ([nicovrc.net](https://nicovrc.net/)): the idea of converting addresses for VRChat, and that of a first list with a single line, come from nicovrc.net. [yt-dlp](https://github.com/yt-dlp/yt-dlp): what is known here about Niconico's interfaces was learned from it. No code was taken from either.
+
+**More.** The package for worlds (beta): [docs/players.en.md](docs/players.en.md). The API behind it: [docs/world.md](docs/world.md#english). Tests: `node --test`. Licence: [MIT](LICENSE), for this program only, not for the videos or their sound.
